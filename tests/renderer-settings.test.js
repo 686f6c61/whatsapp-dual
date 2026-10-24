@@ -27,10 +27,16 @@ const api = {
     save: vi.fn().mockResolvedValue(true),
   },
   i18n: {
-    getTranslations: vi.fn().mockResolvedValue({ settings: { title: 'Ajustes' } }),
+    getTranslations: vi.fn().mockResolvedValue({
+      settings: { title: 'Ajustes' },
+      lock: { enterPin: 'Introduce tu PIN', incorrectPin: 'PIN incorrecto', verificationError: 'Error de verificación' },
+    }),
     getLanguage: vi.fn().mockResolvedValue('es'),
     getAvailableLanguages: vi.fn().mockResolvedValue(['en', 'es']),
-    getTranslationsForLanguage: vi.fn().mockResolvedValue({ settings: { title: 'Settings EN' } }),
+    getTranslationsForLanguage: vi.fn().mockResolvedValue({
+      settings: { title: 'Settings EN' },
+      lock: { enterPin: 'Enter your PIN', incorrectPin: 'Incorrect PIN', verificationError: 'Verification error' },
+    }),
   },
   security: {
     isPINSet: vi.fn().mockResolvedValue(true),
@@ -128,11 +134,87 @@ describe('interactions', () => {
     expect(check.checked).toBe(false);
   });
 
-  it('removes the PIN after prompting and flips the button visibility', async () => {
-    globalThis.prompt.mockReturnValue('1234');
+  it('opens an accessible password dialog and focuses the PIN input', () => {
     document.getElementById('btn-remove-pin').click();
+
+    const dialog = document.getElementById('remove-pin-dialog');
+    const input = document.getElementById('remove-pin-input');
+    expect(dialog.open).toBe(true);
+    expect(dialog.getAttribute('aria-labelledby')).toBe('remove-pin-title');
+    expect(input.type).toBe('password');
+    expect(document.activeElement).toBe(input);
+    expect(globalThis.prompt).not.toHaveBeenCalled();
+  });
+
+  it('cancels removal, clears the PIN and restores focus', () => {
+    const input = document.getElementById('remove-pin-input');
+    const removeButton = document.getElementById('btn-remove-pin');
+    input.value = '1234';
+    api.security.removePIN.mockClear();
+
+    document.getElementById('btn-cancel-remove-pin').click();
+
+    expect(document.getElementById('remove-pin-dialog').open).toBe(false);
+    expect(input.value).toBe('');
+    expect(document.activeElement).toBe(removeButton);
+    expect(api.security.removePIN).not.toHaveBeenCalled();
+  });
+
+  it('closes only the dialog with Escape', () => {
+    api.window.close.mockClear();
+    document.getElementById('btn-remove-pin').click();
+    const input = document.getElementById('remove-pin-input');
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+
+    expect(document.getElementById('remove-pin-dialog').open).toBe(false);
+    expect(document.activeElement).toBe(document.getElementById('btn-remove-pin'));
+    expect(api.window.close).not.toHaveBeenCalled();
+  });
+
+  it('shows a translated error and keeps the dialog open for an incorrect PIN', async () => {
+    api.security.removePIN.mockResolvedValueOnce({ success: false, message: 'PIN is incorrect' });
+    document.getElementById('btn-remove-pin').click();
+    const input = document.getElementById('remove-pin-input');
+    input.value = '0000';
+
+    document.getElementById('remove-pin-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await flush();
+
+    const dialog = document.getElementById('remove-pin-dialog');
+    const error = document.getElementById('remove-pin-error');
+    expect(api.security.removePIN).toHaveBeenCalledWith('0000');
+    expect(dialog.open).toBe(true);
+    expect(error.textContent).toBe('Incorrect PIN');
+    expect(error.classList.contains('js-hidden')).toBe(false);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(document.activeElement).toBe(input);
+    expect(globalThis.alert).not.toHaveBeenCalled();
+
+    document.getElementById('btn-cancel-remove-pin').click();
+  });
+
+  it('validates an empty PIN without calling the main process', async () => {
+    api.security.removePIN.mockClear();
+    document.getElementById('btn-remove-pin').click();
+    document.getElementById('remove-pin-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flush();
+
+    expect(api.security.removePIN).not.toHaveBeenCalled();
+    expect(document.getElementById('remove-pin-error').textContent).toBe('Enter your PIN');
+    document.getElementById('btn-cancel-remove-pin').click();
+  });
+
+  it('removes the PIN after confirmation and flips the button visibility', async () => {
+    api.security.removePIN.mockResolvedValueOnce({ success: true });
+    document.getElementById('btn-remove-pin').click();
+    const input = document.getElementById('remove-pin-input');
+    input.value = '1234';
+    document.getElementById('remove-pin-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flush();
+
     expect(api.security.removePIN).toHaveBeenCalledWith('1234');
+    expect(document.getElementById('remove-pin-dialog').open).toBe(false);
+    expect(input.value).toBe('');
     expect(document.getElementById('btn-setup-pin').classList.contains('js-hidden')).toBe(false);
     expect(document.getElementById('check-pin-enabled').checked).toBe(false);
   });

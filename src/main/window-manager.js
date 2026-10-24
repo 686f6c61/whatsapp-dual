@@ -32,6 +32,10 @@ const state = {
   settingsWindow: null,
   /** @type {BrowserWindow|null} Lock screen window */
   lockWindow: null,
+  /** @type {BrowserWindow|null} PIN setup window */
+  pinSetupWindow: null,
+  /** @type {'setup'|'change'|null} Active PIN setup flow */
+  pinSetupMode: null,
   /** @type {boolean} Flag to track if app is in quitting state */
   isQuitting: false,
   /** @type {boolean} Flag to track if lock screen is showing */
@@ -51,6 +55,12 @@ function getSettingsWindow() { return state.settingsWindow; }
 /** @returns {BrowserWindow|null} */
 function getLockWindow() { return state.lockWindow; }
 
+/** @returns {BrowserWindow|null} */
+function getPINSetupWindow() { return state.pinSetupWindow; }
+
+/** @returns {'setup'|'change'|null} */
+function getPINSetupMode() { return state.pinSetupMode; }
+
 /** @returns {boolean} */
 function getIsQuitting() { return state.isQuitting; }
 
@@ -68,6 +78,17 @@ function setIsQuitting(value) { state.isQuitting = value; }
 function quitApp(app) {
   state.isQuitting = true;
   app.quit();
+}
+
+function protectLocalWindow(window) {
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', (event, url) => {
+    try {
+      if (new URL(url).protocol !== 'file:') event.preventDefault();
+    } catch {
+      event.preventDefault();
+    }
+  });
 }
 
 // =============================================================================
@@ -149,11 +170,13 @@ function createSettingsWindow() {
     }
   });
 
+  protectLocalWindow(state.settingsWindow);
   state.settingsWindow.setMenuBarVisibility(false);
   state.settingsWindow.loadFile(path.join(__dirname, '../renderer/settings.html'));
 
-  state.settingsWindow.on('closed', () => {
-    state.settingsWindow = null;
+  const window = state.settingsWindow;
+  window.on('closed', () => {
+    if (state.settingsWindow === window) state.settingsWindow = null;
   });
 }
 
@@ -197,26 +220,24 @@ function createAboutWindow(app) {
 /**
  * Shows the lock screen window.
  *
- * Creates a fullscreen modal window that requires PIN entry to unlock.
+ * Creates a modal window that requires PIN entry to unlock.
  *
  * @param {object} deps - Dependencies
- * @param {Function} deps.removeAllViews - Callback to remove all WebContentsViews
+ * @param {Function} deps.removeAllViews - Callback to detach and destroy remote views
  * @returns {void}
  */
 function showLockScreen({ removeAllViews }) {
+  state.isShowingLockScreen = true;
+
+  if (state.mainWindow) removeAllViews();
+  if (state.pinSetupWindow) closePINSetupScreen();
+
   if (state.lockWindow) {
     state.lockWindow.focus();
     return;
   }
 
-  state.isShowingLockScreen = true;
-
-  // Hide main window views
-  if (state.mainWindow) {
-    removeAllViews();
-  }
-
-  state.lockWindow = new BrowserWindow({
+  const window = new BrowserWindow({
     width: 400,
     height: 600,
     parent: state.mainWindow,
@@ -237,11 +258,12 @@ function showLockScreen({ removeAllViews }) {
       preload: path.join(__dirname, 'preload-lock.js')
     }
   });
+  state.lockWindow = window;
 
-  state.lockWindow.loadFile(path.join(__dirname, '../renderer/lock.html'));
-
-  state.lockWindow.on('closed', () => {
-    state.lockWindow = null;
+  protectLocalWindow(window);
+  window.loadFile(path.join(__dirname, '../renderer/lock.html'));
+  window.on('closed', () => {
+    if (state.lockWindow === window) state.lockWindow = null;
   });
 }
 
@@ -256,16 +278,23 @@ function hideLockScreen({ restoreCurrentView }) {
   state.isShowingLockScreen = false;
 
   if (state.lockWindow) {
-    state.lockWindow.close();
+    const window = state.lockWindow;
     state.lockWindow = null;
+    window.close();
   }
 
-  // Restore main window view
   if (state.mainWindow) {
     restoreCurrentView();
     state.mainWindow.show();
     state.mainWindow.focus();
   }
+}
+
+function closePINSetupScreen() {
+  const window = state.pinSetupWindow;
+  state.pinSetupWindow = null;
+  state.pinSetupMode = null;
+  if (window && !window.isDestroyed()) window.close();
 }
 
 /**
@@ -275,11 +304,14 @@ function hideLockScreen({ restoreCurrentView }) {
  * @returns {void}
  */
 function showPINSetupScreen(mode = 'setup') {
-  if (state.lockWindow) {
-    state.lockWindow.close();
+  if (state.isShowingLockScreen) return;
+  if (state.pinSetupWindow) {
+    state.pinSetupWindow.focus();
+    return;
   }
 
-  state.lockWindow = new BrowserWindow({
+  const normalizedMode = mode === 'change' ? 'change' : 'setup';
+  const window = new BrowserWindow({
     width: 360,
     height: 580,
     parent: state.mainWindow,
@@ -296,17 +328,21 @@ function showPINSetupScreen(mode = 'setup') {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
-      preload: path.join(__dirname, 'preload-lock.js')
+      preload: path.join(__dirname, 'preload-pin-setup.js')
     }
   });
+  state.pinSetupWindow = window;
+  state.pinSetupMode = normalizedMode;
 
-  state.lockWindow.loadFile(path.join(__dirname, '../renderer/lock-setup.html'), {
-    query: { mode }
+  protectLocalWindow(window);
+  window.loadFile(path.join(__dirname, '../renderer/lock-setup.html'), {
+    query: { mode: normalizedMode }
   });
-
-  state.lockWindow.on('closed', () => {
-    state.lockWindow = null;
-    state.isShowingLockScreen = false;
+  window.on('closed', () => {
+    if (state.pinSetupWindow === window) {
+      state.pinSetupWindow = null;
+      state.pinSetupMode = null;
+    }
   });
 }
 
@@ -319,6 +355,8 @@ module.exports = {
   getMainWindow,
   getSettingsWindow,
   getLockWindow,
+  getPINSetupWindow,
+  getPINSetupMode,
   getIsQuitting,
   getIsShowingLockScreen,
   // Setters
@@ -331,5 +369,6 @@ module.exports = {
   // Lock screen
   showLockScreen,
   hideLockScreen,
-  showPINSetupScreen
+  showPINSetupScreen,
+  closePINSetupScreen
 };

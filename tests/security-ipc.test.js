@@ -1,115 +1,143 @@
-/**
- * Tests for the security facade IPC layer: sender validation and
- * handler registration (security.js registerIPCHandlers/validateSender).
- */
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'module';
 
 const require_ = createRequire(import.meta.url);
-
 const handlers = {};
 let security;
+let Store;
 
-const authorizedWC = { id: 'lock-wc', isDestroyed: () => false };
-const destroyedWC = { id: 'dead-wc', isDestroyed: () => true };
-const strangerWC = { id: 'rogue-wc', isDestroyed: () => false };
+function contents(id, url) {
+  let currentURL = url;
+  return {
+    id,
+    isDestroyed: () => false,
+    getURL: () => currentURL,
+    setURL: (value) => { currentURL = value; },
+  };
+}
+
+const settingsWC = contents('settings', 'file:///app/src/renderer/settings.html');
+const setupWC = contents('setup', 'file:///app/src/renderer/lock-setup.html');
+const lockWC = contents('lock', 'file:///app/src/renderer/lock.html');
+const viewWC = contents('view', 'https://web.whatsapp.com/');
+const destroyedWC = { id: 'dead', isDestroyed: () => true, getURL: () => '' };
+const strangerWC = contents('rogue', 'file:///app/src/renderer/settings.html');
 
 const windowsMap = {
-  lock: { webContents: authorizedWC },
-  settings: null,
+  settings: { webContents: settingsWC },
+  pinSetup: { webContents: setupWC },
+  pinSetupMode: 'setup',
+  lock: { webContents: lockWC },
+  views: [{ webContents: viewWC }],
   dead: { webContents: destroyedWC },
-  extras: [{ webContents: { id: 'extra-wc', isDestroyed: () => false } }],
 };
+
+const settingsEvent = { sender: settingsWC };
+const setupEvent = { sender: setupWC };
+const lockEvent = { sender: lockWC };
+const viewEvent = { sender: viewWC };
 
 beforeAll(() => {
   const electron = require_('electron');
   electron.ipcMain.handle = (channel, fn) => { handlers[channel] = fn; };
   electron.ipcMain.on = (channel, fn) => { handlers[channel] = fn; };
-
   security = require_('../src/main/security.js');
+  Store = require_('electron-store');
 });
 
 beforeEach(() => {
   global.__testStoreData = new Map();
-  const mockStore = {
-    get: (key, def) => (global.__testStoreData.has(key) ? global.__testStoreData.get(key) : def),
-    set: (key, val) => global.__testStoreData.set(key, val),
-    has: (key) => global.__testStoreData.has(key),
-    delete: (key) => global.__testStoreData.delete(key),
-  };
-  security.initStore(mockStore);
+  windowsMap.pinSetupMode = 'setup';
+  settingsWC.setURL('file:///app/src/renderer/settings.html');
+  security.initStore(new Store());
   security.registerIPCHandlers(() => windowsMap);
 });
 
-describe('validateSender via mutating security handlers', () => {
-  it('rejects senders that are not a known window', () => {
-    const event = { sender: strangerWC };
-    expect(handlers['security:setPIN'](event, '1234')).toEqual({ success: false, message: 'Unauthorized' });
-    expect(handlers['security:verifyPIN'](event, '1234')).toEqual({ success: false, message: 'Unauthorized' });
-    expect(handlers['security:updateSettings'](event, { autoLockTimeout: 10 })).toBe(false);
-    expect(handlers['security:saveSettings'](event, {})).toBe(false);
-    expect(handlers['security:lock'](event)).toBe(false);
+describe('security IPC role authorization', () => {
+  it('rejects unknown and destroyed senders', () => {
+    expect(handlers['security:setPIN']({ sender: strangerWC }, '1234')).toEqual({
+      success: false,
+      message: 'Unauthorized',
+    });
+    expect(handlers['security:setPIN']({ sender: destroyedWC }, '1234')).toEqual({
+      success: false,
+      message: 'Unauthorized',
+    });
   });
 
-  it('rejects senders whose window webContents is destroyed', () => {
-    const event = { sender: destroyedWC };
-    expect(handlers['security:setPIN'](event, '1234')).toEqual({ success: false, message: 'Unauthorized' });
-  });
-
-  it('accepts an authorized window sender', () => {
-    const event = { sender: authorizedWC };
-    expect(handlers['security:setPIN'](event, '1234')).toEqual({ success: true });
+  it('allows PIN creation only from an active setup flow', () => {
+    expect(handlers['security:setPIN'](lockEvent, '1234').success).toBe(false);
+    expect(handlers['security:setPIN'](settingsEvent, '1234').success).toBe(false);
+    expect(handlers['security:setPIN'](viewEvent, '1234').success).toBe(false);
+    expect(handlers['security:setPIN'](setupEvent, '1234')).toEqual({ success: true });
     expect(security.isPINSet()).toBe(true);
+
+    windowsMap.pinSetupMode = 'change';
+    expect(handlers['security:setPIN'](setupEvent, '5678').success).toBe(false);
+    expect(security.verifyPIN('1234').success).toBe(true);
   });
 
-  it('accepts senders declared inside array entries of the windows map', () => {
-    const event = { sender: windowsMap.extras[0].webContents };
-    expect(handlers['security:setPIN'](event, '1234')).toEqual({ success: true });
+  it('rejects a known window after navigation to an unexpected origin', () => {
+    settingsWC.setURL('https://attacker.example/');
+    expect(handlers['security:getSettings'](settingsEvent)).toBeNull();
+    expect(handlers['security:saveSettings'](settingsEvent, {})).toBe(false);
   });
 
-  it('validates input types even for authorized senders', () => {
-    const event = { sender: authorizedWC };
-    expect(handlers['security:setPIN'](event, 1234)).toEqual({ success: false, message: 'Invalid input' });
-    expect(handlers['security:verifyPIN'](event, null)).toEqual({ success: false, message: 'Invalid input' });
-    expect(handlers['security:updateSettings'](event, 'nope')).toBe(false);
-    expect(handlers['security:removePIN'](event, '')).toEqual({ success: false, message: 'PIN is required' });
+  it('does not authorize remote views or lock for privileged operations', async () => {
+    expect(handlers['security:saveSettings'](viewEvent, { autoLockTimeout: 10 })).toBe(false);
+    await expect(handlers['security:resetApp'](viewEvent)).resolves.toBe(false);
+    expect(handlers['security:saveSettings'](lockEvent, { autoLockTimeout: 10 })).toBe(false);
+    expect(handlers['security:changePIN'](lockEvent, '1234', '5678').success).toBe(false);
+    expect(handlers['security:unlock'](settingsEvent, '1234').success).toBe(false);
   });
 
-  it('updates settings through the store when the sender is authorized', () => {
-    const event = { sender: authorizedWC };
-    expect(handlers['security:updateSettings'](event, { autoLockTimeout: 10 })).toBe(true);
-    expect(global.__testStoreData.get('security.autoLockTimeout')).toBe(10);
+  it('validates PIN format after authorizing the sender', () => {
+    expect(handlers['security:setPIN'](setupEvent, 1234)).toEqual({
+      success: false,
+      message: 'Invalid input',
+    });
+    expect(handlers['security:setPIN'](setupEvent, '12a4')).toEqual({
+      success: false,
+      message: 'Invalid input',
+    });
+    expect(handlers['security:verifyPIN'](setupEvent, '123456789')).toEqual({
+      success: false,
+      message: 'Invalid input',
+    });
   });
 });
 
-describe('security:saveSettings pinEnabled contract', () => {
-  const event = { sender: authorizedWC };
-
-  it('returns false when asked to enable PIN while no PIN is set', () => {
-    expect(security.isPINSet()).toBe(false);
-    const result = handlers['security:saveSettings'](event, { pinEnabled: true });
-    expect(result).toBe(false);
-    expect(global.__testStoreData.get('security.pinEnabled')).not.toBe(true);
+describe('security settings contracts', () => {
+  it('updates valid settings from settings only', () => {
+    expect(handlers['security:updateSettings'](settingsEvent, { autoLockTimeout: 10 })).toBe(true);
+    expect(security.getSecuritySettings().autoLockTimeout).toBe(10);
+    expect(handlers['security:updateSettings'](setupEvent, { autoLockTimeout: 20 })).toBe(false);
   });
 
-  it('still applies the other settings of the same payload before reporting the failure', () => {
-    const result = handlers['security:saveSettings'](event, { pinEnabled: true, autoLockTimeout: 15 });
-    expect(result).toBe(false);
-    expect(global.__testStoreData.get('security.autoLockTimeout')).toBe(15);
+  it('rejects the whole payload when any value is invalid', () => {
+    expect(handlers['security:saveSettings'](settingsEvent, {
+      autoLockTimeout: 15,
+      pinEnabled: 'yes',
+    })).toBe(false);
+    expect(security.getSecuritySettings().autoLockTimeout).not.toBe(15);
   });
 
-  it('enables PIN when a PIN is already set', () => {
-    handlers['security:setPIN'](event, '1234');
-    global.__testStoreData.set('security.pinEnabled', false);
-    const result = handlers['security:saveSettings'](event, { pinEnabled: true });
-    expect(result).toBe(true);
-    expect(global.__testStoreData.get('security.pinEnabled')).toBe(true);
+  it('cannot enable PIN before one exists', () => {
+    expect(handlers['security:saveSettings'](settingsEvent, { pinEnabled: true })).toBe(false);
+    expect(security.getSecuritySettings().pinEnabled).toBe(false);
   });
 
-  it('always allows disabling PIN', () => {
-    handlers['security:setPIN'](event, '1234');
-    const result = handlers['security:saveSettings'](event, { pinEnabled: false });
-    expect(result).toBe(true);
-    expect(global.__testStoreData.get('security.pinEnabled')).toBe(false);
+  it('allows re-enabling an existing PIN but requires removePIN to disable it', () => {
+    handlers['security:setPIN'](setupEvent, '1234');
+    const store = new Store();
+    store.set('security', { ...store.get('security'), pinEnabled: false });
+
+    expect(handlers['security:saveSettings'](settingsEvent, { pinEnabled: true })).toBe(true);
+    expect(handlers['security:saveSettings'](settingsEvent, { pinEnabled: false })).toBe(false);
+    expect(security.isPINEnabled()).toBe(true);
+
+    expect(handlers['security:removePIN'](settingsEvent, '1234').success).toBe(true);
+    expect(handlers['security:saveSettings'](settingsEvent, { pinEnabled: false })).toBe(true);
+    expect(security.isPINEnabled()).toBe(false);
   });
 });

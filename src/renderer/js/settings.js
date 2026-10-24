@@ -170,6 +170,24 @@ const btnChangePin = document.getElementById('btn-change-pin');
 /** @type {HTMLButtonElement} Remove PIN button */
 const btnRemovePin = document.getElementById('btn-remove-pin');
 
+/** @type {HTMLDialogElement} PIN removal confirmation dialog */
+const removePinDialog = document.getElementById('remove-pin-dialog');
+
+/** @type {HTMLFormElement} PIN removal confirmation form */
+const removePinForm = document.getElementById('remove-pin-form');
+
+/** @type {HTMLInputElement} Current PIN input */
+const removePinInput = document.getElementById('remove-pin-input');
+
+/** @type {HTMLElement} PIN removal error message */
+const removePinError = document.getElementById('remove-pin-error');
+
+/** @type {HTMLButtonElement} PIN removal cancel button */
+const btnCancelRemovePin = document.getElementById('btn-cancel-remove-pin');
+
+/** @type {HTMLButtonElement} PIN removal confirmation button */
+const btnConfirmRemovePin = document.getElementById('btn-confirm-remove-pin');
+
 /** @type {HTMLInputElement} Checkbox for auto-lock */
 const checkAutolock = document.getElementById('check-autolock');
 
@@ -320,6 +338,7 @@ async function loadSecuritySettings() {
  * @returns {void}
  */
 function updatePinButtonsVisibility() {
+  checkPinEnabled.disabled = isPinSet && checkPinEnabled.checked;
   if (isPinSet) {
     btnSetupPin.classList.add('js-hidden');
     btnChangePin.classList.remove('js-hidden');
@@ -479,6 +498,9 @@ selectTheme.addEventListener('change', () => {
  * - Ctrl+Enter / Cmd+Enter: Save and close
  */
 document.addEventListener('keydown', (e) => {
+  if (removePinDialog.open) {
+    return;
+  }
   if (e.key === 'Escape') {
     closeWindow();
   }
@@ -560,23 +582,64 @@ btnLockNow.addEventListener('click', () => {
   api.window.close();
 });
 
-/**
- * Remove PIN button click handler.
- *
- * Prompts the user for their current PIN before removing it (fixes S4).
- * If the PIN is correct the lock is removed and the UI is updated.
- */
-btnRemovePin.addEventListener('click', async () => {
-  // Prompt for current PIN before removal (security fix S4)
-  const currentPin = prompt(
-    t('lock.enterPin', 'Enter your PIN to confirm removal')
-  );
+function clearRemovePinError() {
+  removePinError.textContent = '';
+  removePinError.classList.add('js-hidden');
+  removePinInput.removeAttribute('aria-invalid');
+}
 
-  // User cancelled the prompt
-  if (currentPin === null) {
+function showRemovePinError(message) {
+  removePinError.textContent = message;
+  removePinError.classList.remove('js-hidden');
+  removePinInput.setAttribute('aria-invalid', 'true');
+  removePinInput.focus();
+}
+
+function openRemovePinDialog() {
+  if (removePinDialog.open) {
+    return;
+  }
+  removePinForm.reset();
+  clearRemovePinError();
+  removePinDialog.showModal();
+  removePinInput.focus();
+}
+
+function closeRemovePinDialog() {
+  if (removePinDialog.open) {
+    removePinDialog.close();
+  }
+  removePinForm.reset();
+  clearRemovePinError();
+  btnRemovePin.focus();
+}
+
+btnRemovePin.addEventListener('click', openRemovePinDialog);
+btnCancelRemovePin.addEventListener('click', closeRemovePinDialog);
+
+removePinDialog.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  closeRemovePinDialog();
+});
+
+removePinDialog.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    closeRemovePinDialog();
+  }
+});
+
+removePinForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const currentPin = removePinInput.value;
+  if (!currentPin) {
+    showRemovePinError(t('lock.enterPin', 'Enter your PIN'));
     return;
   }
 
+  clearRemovePinError();
+  btnConfirmRemovePin.disabled = true;
   try {
     const result = await api.security.removePIN(currentPin);
 
@@ -585,15 +648,15 @@ btnRemovePin.addEventListener('click', async () => {
       checkPinEnabled.checked = false;
       updatePinButtonsVisibility();
       updateSecuritySectionsVisibility();
+      closeRemovePinDialog();
     } else {
-      // PIN was incorrect or removal failed
-      const msg = (result?.message)
-        ? result.message
-        : t('lock.incorrectPin', 'Incorrect PIN');
-      alert(msg);
+      showRemovePinError(t('lock.incorrectPin', 'Incorrect PIN'));
     }
   } catch (error) {
     console.error('Error removing PIN:', error);
+    showRemovePinError(t('lock.verificationError', 'Verification error'));
+  } finally {
+    btnConfirmRemovePin.disabled = false;
   }
 });
 

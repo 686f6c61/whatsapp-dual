@@ -14,10 +14,24 @@ beforeEach(async () => {
   vi.resetModules();
   security = await import('../src/main/security.js');
   // Inject the mock store (singleton pattern)
+  const get = (key, def) => {
+    if (!key.startsWith('security.')) return global.__testStoreData.get(key) ?? def;
+    return global.__testStoreData.get('security')?.[key.slice(9)] ?? def;
+  };
   const mockStore = {
-    get: (key, def) => global.__testStoreData.has(key) ? global.__testStoreData.get(key) : def,
-    set: (key, val) => global.__testStoreData.set(key, val),
-    has: (key) => global.__testStoreData.has(key),
+    get,
+    set: (key, val) => {
+      if (key === 'security') {
+        global.__testStoreData.set(key, val);
+      } else if (key.startsWith('security.')) {
+        const current = { ...(global.__testStoreData.get('security') || {}) };
+        current[key.slice(9)] = val;
+        global.__testStoreData.set('security', current);
+      } else {
+        global.__testStoreData.set(key, val);
+      }
+    },
+    has: (key) => get(key) !== undefined,
     delete: (key) => global.__testStoreData.delete(key),
   };
   security.initStore(mockStore);
@@ -34,7 +48,7 @@ describe('PIN management', () => {
 
   it('accepts a valid 4-digit PIN', () => {
     expect(security.setPIN('1234')).toBe(true);
-    expect(global.__testStoreData.get('security.pinEnabled')).toBe(true);
+    expect(global.__testStoreData.get('security').pinEnabled).toBe(true);
   });
 
   it('accepts a valid 8-digit PIN', () => {
@@ -70,7 +84,7 @@ describe('PIN verification', () => {
     security.verifyPIN('0000');
     security.verifyPIN('0000');
     expect(security.verifyPIN('4321').success).toBe(true);
-    expect(global.__testStoreData.get('security.failedAttempts')).toBe(0);
+    expect(global.__testStoreData.get('security').failedAttempts).toBe(0);
   });
 });
 
@@ -101,6 +115,16 @@ describe('Failed attempts and lockout', () => {
     expect(r.success).toBe(false);
     expect(r.rateLimited).toBe(true);
     expect(r.delay).toBeGreaterThan(0);
+  });
+
+  it('always includes a finite remaining time when locked', () => {
+    security.updateSecuritySettings({ maxAttempts: 3 });
+    security.verifyPIN('0000');
+    security.verifyPIN('0000');
+    const result = security.verifyPIN('0000');
+
+    expect(result.locked).toBe(true);
+    expect(Number.isFinite(result.remainingTime)).toBe(true);
   });
 });
 
@@ -149,25 +173,25 @@ describe('getSecuritySettings', () => {
 describe('updateSecuritySettings', () => {
   it('persists allowed keys', () => {
     security.updateSecuritySettings({ autoLockTimeout: 10, maxAttempts: 5 });
-    expect(global.__testStoreData.get('security.autoLockTimeout')).toBe(10);
-    expect(global.__testStoreData.get('security.maxAttempts')).toBe(5);
+    expect(global.__testStoreData.get('security').autoLockTimeout).toBe(10);
+    expect(global.__testStoreData.get('security').maxAttempts).toBe(5);
   });
 
   it('ignores keys not in allowedKeys', () => {
     security.updateSecuritySettings({ pinData: 'hacked', evil: true });
-    expect(global.__testStoreData.has('security.pinData')).toBe(false);
-    expect(global.__testStoreData.has('security.evil')).toBe(false);
+    expect(global.__testStoreData.get('security')?.pinData).toBeUndefined();
+    expect(global.__testStoreData.get('security')?.evil).toBeUndefined();
   });
 
   it('rejects invalid types', () => {
     security.updateSecuritySettings({ autoLockEnabled: 'yes', maxAttempts: 'ten' });
-    expect(global.__testStoreData.has('security.autoLockEnabled')).toBe(false);
-    expect(global.__testStoreData.has('security.maxAttempts')).toBe(false);
+    expect(global.__testStoreData.get('security')?.autoLockEnabled).toBeUndefined();
+    expect(global.__testStoreData.get('security')?.maxAttempts).toBeUndefined();
   });
 
   it('rejects out-of-range values', () => {
     security.updateSecuritySettings({ autoLockTimeout: 0, maxAttempts: 100 });
-    expect(global.__testStoreData.has('security.autoLockTimeout')).toBe(false);
-    expect(global.__testStoreData.has('security.maxAttempts')).toBe(false);
+    expect(global.__testStoreData.get('security')?.autoLockTimeout).toBeUndefined();
+    expect(global.__testStoreData.get('security')?.maxAttempts).toBeUndefined();
   });
 });

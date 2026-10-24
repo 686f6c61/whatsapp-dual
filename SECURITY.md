@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 1.5.x   | Yes       |
-| < 1.5   | No        |
+| 1.7.x   | Yes       |
+| < 1.7   | No        |
 
 ## Reporting a vulnerability
 
@@ -45,13 +45,15 @@ WhatsApp Dual implements the following security measures:
 
 - **PIN hashing**: PBKDF2-SHA512 with 210,000 iterations (OWASP baseline) and 32-byte random salt; constant-time hash comparison via `crypto.timingSafeEqual`. Records created before v1.5.3 with 100,000 iterations are upgraded transparently on the next successful unlock
 - **PIN rate limiting**: Progressive delays after failed attempts (5 s / 30 s / 5 min) are enforced in the main process before verification, not only in the lock-screen UI
-- **PIN storage**: OS keychain via Electron safeStorage (libsecret on Linux)
-- **Lock screen**: Account switching and view reloads are refused while the app is locked, so tray menu items and keyboard accelerators cannot expose conversations behind the lock window
+- **PIN storage**: Versioned records protected by the OS keychain via Electron safeStorage (libsecret on Linux), with an explicitly identified base64 fallback and migration after successful verification
+- **Lock screen**: Startup, manual lock and auto-lock share one logical transition. WhatsApp views are detached and destroyed while locked, then recreated from their persistent partitions after authentication; account switching and reloads remain blocked
 - **Session isolation**: Separate Chromium partitions (`persist:whatsapp-personal`, `persist:whatsapp-business`)
 - **Sandboxing**: All renderer processes run with `sandbox: true` and `contextIsolation: true`
-- **IPC validation**: Security-sensitive IPC handlers verify sender identity against known application windows and WhatsApp views
+- **IPC validation**: Every security handler uses per-operation sender allowlists, expected document origins and lock/setup state. Lock, PIN setup, settings and WhatsApp views have separate preload capabilities
+- **Navigation**: Internal WhatsApp navigation requires HTTPS and trusted hosts; redirects are filtered and local windows deny external navigation and new windows
 - **CSP**: Content Security Policy enforced on all HTML pages
-- **File permissions**: Session files and the electron-store `config.json` (PIN hash, attempt counters, session hashes) restricted to owner-only access (0600/0700)
+- **File permissions**: Session files, the user-data directory and the electron-store `config.json` are restricted to owner-only access (0600/0700), including atomic store rewrites
+- **Session integrity**: Versioned HMAC-SHA-256 records with a random key protected by safeStorage. Ordered relative paths, lengths and contents are authenticated; verification happens before loading views and references are saved during controlled shutdown
 - **Update hardening**: `.deb` downloads verify the manifest SHA512 and declared size, validate the filename against a strict allowlist (no path traversal), enforce a download timeout and size cap, and write the package with 0600 permissions before installation. Releases also publish `SHA256SUMS.txt` as an integrity channel independent of the update manifest
 
 ## Known limitations
@@ -59,4 +61,5 @@ WhatsApp Dual implements the following security measures:
 - **Sandbox compatibility fallback**: The app enables Chromium sandboxing by default. On Linux configurations where the sandbox cannot initialise, users can still launch manually with `--no-sandbox`, but this reduces renderer isolation.
 - **PIN fallback without safeStorage**: When the OS keychain is unavailable, PIN data is stored as base64-encoded JSON. This is not encryption -- an attacker with file access could extract the hash. The PIN hash itself is still PBKDF2, so offline brute-force is throttled but feasible for short PINs.
 - **PIN numeric only**: PINs are restricted to 4-8 digits. Against a PBKDF2 hash extracted offline, the keyspace (10^4 to 10^8) is exhaustible.
+- **Integrity fallback without safeStorage**: Session records use unauthenticated SHA-256 when no OS keychain is available. They can detect accidental changes, but an attacker able to modify both sessions and the stored reference can replace them; this mode does not claim authenticity.
 - **Unsigned Linux artifacts**: Auto-update integrity relies on HTTPS to GitHub Releases plus the SHA512 checksum published in `latest-linux.yml`. Linux artifacts (AppImage/deb/snap) carry no cryptographic code signature, so a compromise of the release channel would not be detected by signature verification. Secure deletion of session files is also best-effort on SSDs and journaling filesystems, where overwritten blocks may persist.

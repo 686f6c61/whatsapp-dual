@@ -60,7 +60,9 @@ The following npm scripts are available for development:
 | `npm run dev` | Start the app with logging enabled |
 | `npm run start:unsafe` | Start the app with Chromium sandbox disabled (compatibility fallback) |
 | `npm run dev:unsafe` | Start the app with logging and Chromium sandbox disabled |
-| `npm test` | Run unit tests |
+| `npm test` | Run unit and integration tests |
+| `npm run test:e2e` | Run real Electron E2E tests (use `xvfb-run -a` on headless Linux) |
+| `npm run test:e2e:packaged` | Build an instrumented copy and run E2E against the packaged app |
 | `npm run build:linux` | Build packages for Linux (.deb, .AppImage, .snap) |
 | `npm run build:deb` | Build only the .deb package |
 

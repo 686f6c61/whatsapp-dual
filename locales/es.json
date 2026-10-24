@@ -41,6 +41,7 @@
     "setupPin": "Configurar PIN",
     "changePin": "Cambiar PIN",
     "removePin": "Eliminar PIN",
+    "removePinDescription": "Introduce tu PIN actual para confirmar la eliminación.",
     "autoLock": "Bloqueo automático",
     "autoLockEnabled": "Bloquear tras inactividad",
     "autoLockTimeout": "Bloquear después de",

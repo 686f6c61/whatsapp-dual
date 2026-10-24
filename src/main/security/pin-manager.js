@@ -112,21 +112,87 @@ function isPINEnabled() {
   return deps.store.get('security.pinEnabled', false) && isPINSet();
 }
 
-/**
- * Persist a PIN record, encrypted via the OS keychain when available.
- *
- * @param {{salt: string, hash: string, iterations: number}} record - PIN record
- */
-function persistPinRecord(record) {
-  const pinData = JSON.stringify(record);
+const PIN_PATTERN = /^\d{4,8}$/;
+const PIN_RECORD_VERSION = 1;
 
-  if (safeStorage.isEncryptionAvailable()) {
-    const encrypted = safeStorage.encryptString(pinData);
-    deps.store.set('security.pinData', encrypted.toString('base64'));
-  } else {
-    // Fallback: store with basic obfuscation (less secure)
-    deps.store.set('security.pinData', Buffer.from(pinData).toString('base64'));
+function getSecurity() {
+  const security = deps.store.get('security', {});
+  return security && typeof security === 'object' && !Array.isArray(security) ? security : {};
+}
+
+function writeSecurity(values, removedKeys = []) {
+  const security = { ...getSecurity(), ...values };
+  for (const key of removedKeys) {
+    delete security[key];
   }
+  deps.store.set('security', security);
+}
+
+function createPinRecord(pin) {
+  const salt = crypto.randomBytes(32).toString('hex');
+  const record = {
+    salt,
+    hash: hashPIN(pin, salt),
+    iterations: PBKDF2_ITERATIONS,
+  };
+  const serialized = JSON.stringify(record);
+  const protection = safeStorage.isEncryptionAvailable() ? 'safeStorage' : 'base64';
+  const payload = protection === 'safeStorage'
+    ? safeStorage.encryptString(serialized).toString('base64')
+    : Buffer.from(serialized).toString('base64');
+
+  return { version: PIN_RECORD_VERSION, protection, payload };
+}
+
+function parseStoredPinRecord(storedData) {
+  if (typeof storedData === 'string') {
+    if (safeStorage.isEncryptionAvailable()) {
+      try {
+        return {
+          record: JSON.parse(safeStorage.decryptString(Buffer.from(storedData, 'base64'))),
+          legacy: true,
+        };
+      } catch {
+        // Legacy base64 records were also written while encryption was available.
+      }
+    }
+    return {
+      record: JSON.parse(Buffer.from(storedData, 'base64').toString('utf8')),
+      legacy: true,
+    };
+  }
+
+  if (!storedData || storedData.version !== PIN_RECORD_VERSION ||
+      !['safeStorage', 'base64'].includes(storedData.protection) ||
+      typeof storedData.payload !== 'string') {
+    throw new Error('Unsupported PIN record');
+  }
+
+  if (storedData.protection === 'safeStorage' && !safeStorage.isEncryptionAvailable()) {
+    throw new Error('Safe storage is required to decrypt the PIN record');
+  }
+
+  const serialized = storedData.protection === 'safeStorage'
+    ? safeStorage.decryptString(Buffer.from(storedData.payload, 'base64'))
+    : Buffer.from(storedData.payload, 'base64').toString('utf8');
+  return {
+    record: JSON.parse(serialized),
+    protection: storedData.protection,
+    legacy: false,
+  };
+}
+
+function replacePIN(pin) {
+  if (typeof pin !== 'string' || !PIN_PATTERN.test(pin)) {
+    return false;
+  }
+
+  writeSecurity({
+    pinData: createPinRecord(pin),
+    pinEnabled: true,
+    failedAttempts: 0,
+  }, ['lastFailedAttempt']);
+  return true;
 }
 
 /**
@@ -137,18 +203,10 @@ function persistPinRecord(record) {
  */
 function setPIN(pin) {
   try {
-    if (!pin || pin.length < 4 || pin.length > 8) {
+    if (isPINSet()) {
       return false;
     }
-
-    const salt = crypto.randomBytes(32).toString('hex');
-    const hash = hashPIN(pin, salt);
-
-    persistPinRecord({ salt, hash, iterations: PBKDF2_ITERATIONS });
-    deps.store.set('security.pinEnabled', true);
-    resetFailedAttempts();
-
-    return true;
+    return replacePIN(pin);
   } catch (error) {
     console.error('Error setting PIN:', error);
     return false;
@@ -174,6 +232,10 @@ function verifyPIN(pin) {
       };
     }
 
+    if (typeof pin !== 'string' || !PIN_PATTERN.test(pin)) {
+      return { success: false, message: 'Invalid PIN format' };
+    }
+
     // Enforce the progressive delay server-side so a compromised renderer
     // (or a raw IPC client) cannot brute-force faster than the UI allows
     const failedAttempts = deps.store.get('security.failedAttempts', 0);
@@ -191,40 +253,32 @@ function verifyPIN(pin) {
       }
     }
 
-    // Get stored PIN data
     const storedData = deps.store.get('security.pinData');
     if (!storedData) {
       return { success: false, message: 'PIN not set' };
     }
 
-    let pinData;
-    if (safeStorage.isEncryptionAvailable()) {
-      const encrypted = Buffer.from(storedData, 'base64');
-      pinData = JSON.parse(safeStorage.decryptString(encrypted));
-    } else {
-      pinData = JSON.parse(Buffer.from(storedData, 'base64').toString());
+    const storedRecord = parseStoredPinRecord(storedData);
+    const { salt, hash } = storedRecord.record;
+    const iterations = storedRecord.record.iterations || LEGACY_PBKDF2_ITERATIONS;
+    if (typeof salt !== 'string' || typeof hash !== 'string' ||
+        !Number.isSafeInteger(iterations) || iterations <= 0) {
+      throw new Error('Invalid PIN record');
     }
-
-    const { salt, hash } = pinData;
-    const iterations = pinData.iterations || LEGACY_PBKDF2_ITERATIONS;
     const inputHash = hashPIN(pin, salt, iterations);
 
     if (hashesMatch(inputHash, hash)) {
-      // Success — upgrade records still using an outdated work factor
-      if (iterations !== PBKDF2_ITERATIONS) {
-        const newSalt = crypto.randomBytes(32).toString('hex');
-        persistPinRecord({
-          salt: newSalt,
-          hash: hashPIN(pin, newSalt),
-          iterations: PBKDF2_ITERATIONS,
-        });
-      }
-      resetFailedAttempts();
+      const targetProtection = safeStorage.isEncryptionAvailable() ? 'safeStorage' : 'base64';
+      const needsMigration = storedRecord.legacy || iterations !== PBKDF2_ITERATIONS ||
+        storedRecord.protection !== targetProtection;
+      writeSecurity({
+        ...(needsMigration ? { pinData: createPinRecord(pin) } : {}),
+        failedAttempts: 0,
+      }, ['lastFailedAttempt']);
       return { success: true };
-    } else {
-      // Failed attempt
-      return handleFailedAttempt();
     }
+
+    return handleFailedAttempt();
   } catch (error) {
     console.error('Error verifying PIN:', error);
     return { success: false, message: 'Verification error' };
@@ -244,9 +298,12 @@ function changePIN(currentPIN, newPIN) {
     return { success: false, message: 'Current PIN is incorrect' };
   }
 
-  if (setPIN(newPIN)) {
-    return { success: true };
-  } else {
+  try {
+    return replacePIN(newPIN)
+      ? { success: true }
+      : { success: false, message: 'Failed to set new PIN' };
+  } catch (error) {
+    console.error('Error changing PIN:', error);
     return { success: false, message: 'Failed to set new PIN' };
   }
 }
@@ -263,10 +320,7 @@ function removePIN(currentPIN) {
     return { success: false, message: 'PIN is incorrect' };
   }
 
-  deps.store.delete('security.pinData');
-  deps.store.set('security.pinEnabled', false);
-  resetFailedAttempts();
-
+  writeSecurity({ pinEnabled: false, failedAttempts: 0 }, ['pinData', 'lastFailedAttempt']);
   return { success: true };
 }
 
@@ -295,17 +349,25 @@ function getDelayForAttempts(attempts) {
  * @returns {object} Result object with attempt info
  */
 function handleFailedAttempt() {
-  const attempts = deps.store.get('security.failedAttempts', 0) + 1;
-  const maxAttempts = deps.store.get('security.maxAttempts', SECURITY_DEFAULTS.maxAttempts);
+  const storedAttempts = deps.store.get('security.failedAttempts', 0);
+  const attempts = (Number.isFinite(storedAttempts) && storedAttempts >= 0 ? storedAttempts : 0) + 1;
+  const storedMaxAttempts = deps.store.get('security.maxAttempts', SECURITY_DEFAULTS.maxAttempts);
+  const maxAttempts = Number.isFinite(storedMaxAttempts) && storedMaxAttempts > 0
+    ? storedMaxAttempts
+    : SECURITY_DEFAULTS.maxAttempts;
+  const storedDuration = deps.store.get('security.lockoutDuration', SECURITY_DEFAULTS.lockoutDuration);
+  const lockoutDuration = (Number.isFinite(storedDuration) && storedDuration >= 0
+    ? storedDuration
+    : SECURITY_DEFAULTS.lockoutDuration) * 60 * 1000;
 
-  deps.store.set('security.failedAttempts', attempts);
-  deps.store.set('security.lastFailedAttempt', Date.now());
+  writeSecurity({ failedAttempts: attempts, lastFailedAttempt: Date.now() });
 
   const delay = getDelayForAttempts(attempts);
   const remaining = Math.max(0, maxAttempts - attempts);
+  const locked = attempts >= maxAttempts;
 
   // Check if paranoia mode is enabled and max attempts reached
-  if (attempts >= maxAttempts && deps.store.get('security.deleteOnMaxAttempts', false)) {
+  if (locked && deps.store.get('security.deleteOnMaxAttempts', false)) {
     dialog.showMessageBox({
       type: 'warning',
       title: 'Security Alert',
@@ -331,7 +393,8 @@ function handleFailedAttempt() {
     attempts,
     remaining,
     delay,
-    locked: attempts >= maxAttempts,
+    locked,
+    ...(locked ? { remainingTime: lockoutDuration } : {}),
     message: remaining > 0
       ? `Incorrect PIN. ${remaining} attempts remaining.`
       : 'Maximum attempts reached. Please wait.'
@@ -347,19 +410,21 @@ function checkLockout() {
   const attempts = deps.store.get('security.failedAttempts', 0);
   const maxAttempts = deps.store.get('security.maxAttempts', SECURITY_DEFAULTS.maxAttempts);
   const lastFailed = deps.store.get('security.lastFailedAttempt', 0);
-  const lockoutDuration = deps.store.get('security.lockoutDuration', SECURITY_DEFAULTS.lockoutDuration) * 60 * 1000;
+  const configuredDuration = deps.store.get('security.lockoutDuration', SECURITY_DEFAULTS.lockoutDuration);
+  const lockoutDuration = (Number.isFinite(configuredDuration) && configuredDuration >= 0
+    ? configuredDuration
+    : SECURITY_DEFAULTS.lockoutDuration) * 60 * 1000;
 
-  if (attempts >= maxAttempts) {
-    const elapsed = Date.now() - lastFailed;
+  if (Number.isFinite(attempts) && Number.isFinite(maxAttempts) && attempts >= maxAttempts) {
+    const elapsed = Date.now() - (Number.isFinite(lastFailed) ? lastFailed : 0);
     if (elapsed < lockoutDuration) {
       return {
         locked: true,
-        remainingTime: lockoutDuration - elapsed
+        remainingTime: Math.max(0, lockoutDuration - elapsed)
       };
-    } else {
-      // Lockout expired, reset attempts
-      resetFailedAttempts();
     }
+
+    resetFailedAttempts();
   }
 
   return { locked: false };
@@ -369,8 +434,7 @@ function checkLockout() {
  * Reset failed attempts counter.
  */
 function resetFailedAttempts() {
-  deps.store.set('security.failedAttempts', 0);
-  deps.store.delete('security.lastFailedAttempt');
+  writeSecurity({ failedAttempts: 0 }, ['lastFailedAttempt']);
 }
 
 // ---------------------------------------------------------------------------

@@ -5,6 +5,36 @@ All notable changes to WhatsApp Dual will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-10-24
+
+### Security
+
+- **Startup and setup lock bypasses fixed**: Startup now uses the same logical lock transition as manual and automatic locking. PIN setup has a separate window and state, so auto-lock can no longer return while leaving WhatsApp visible
+- **Remote views suspended while locked**: WhatsApp views are detached and destroyed on lock, then recreated from their persistent partitions after authentication. This also stops background activity and notification permission checks while locked
+- **Per-operation IPC authorization**: Security channels now enforce sender roles, expected document origins and lock/setup state. Lock, PIN setup, settings and WhatsApp views have separate preload capabilities; an existing PIN cannot be replaced without verifying the current one
+- **PIN storage and validation**: PIN records are versioned by protection type, support legacy migration and no longer depend on the current safeStorage availability to select their decoder. Creation, changes, attempts and settings use validated, atomic store transitions
+- **Persistent file permissions**: `config.json` uses `0600` on every store rewrite and the user-data directory uses `0700`
+- **Navigation hardening**: WhatsApp navigation and permissions require HTTPS, redirects are filtered, local windows deny external navigation and synthetic activity cannot reset the inactivity timer
+- **Authenticated session integrity**: Session references use HMAC-SHA-256 with a safeStorage-protected key when available, include ordered relative paths and content lengths, are checked before loading views and are saved during controlled shutdown. The unauthenticated fallback is explicitly documented
+- **Reliable session deletion**: Remote views are destroyed before deletion and failures are propagated instead of reporting a successful reset with residual data
+
+### Fixed
+
+- **Lockout countdown**: Reaching the maximum attempts now always returns a finite remaining time, avoiding a permanent `NaN` countdown in the renderer
+- **PIN entry shortcuts**: Keyboard shortcuts with Ctrl, Alt or Meta no longer insert digits into PIN fields
+- **PIN removal**: Replaced the unsupported Electron `prompt()` flow with an accessible, translated password dialog
+- **Desktop association**: Configured `desktopName` and `syncDesktopName` for Linux packages
+
+### Changed
+
+- **Runtime and tooling**: Updated to Electron 45, Vitest 5 and happy-dom 21.0.4, refreshed vulnerable transitive dependencies and restored a clean `npm audit` report for runtime and development dependencies
+- **Release validation**: CI now runs unit/integration tests, real Electron E2E tests and packaged E2E tests before publishing artifacts
+
+### Added
+
+- **Security regression coverage**: Expanded the suite to 172 tests covering lock transitions, per-role IPC, safeStorage migrations, lockout responses, navigation, session integrity and deletion failures
+- **Real Electron E2E**: Added Playwright coverage for PIN creation, restart, startup lock bypass attempts, unlock and locking during PIN setup. The same scenario runs against an instrumented copy of the packaged application without modifying release artifacts
+
 ## [1.6.0] - 2026-08-24
 
 ### Security

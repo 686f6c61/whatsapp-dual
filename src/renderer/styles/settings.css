@@ -363,3 +363,69 @@ body {
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* PIN removal confirmation dialog */
+.remove-pin-dialog {
+  width: min(400px, calc(100vw - 40px));
+  padding: 24px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--border-radius);
+  background-color: var(--bg-secondary);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-lg);
+}
+
+.remove-pin-dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0.5);
+}
+
+.remove-pin-dialog h2 {
+  margin-bottom: 8px;
+  font-size: 18px;
+}
+
+#remove-pin-description {
+  margin-bottom: 20px;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+.remove-pin-dialog label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 14px;
+}
+
+.remove-pin-input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--border-radius-sm);
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 16px;
+}
+
+.remove-pin-input:focus {
+  outline: none;
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 2px rgba(0, 168, 132, 0.2);
+}
+
+.remove-pin-error {
+  margin-top: 8px;
+  color: var(--danger-color, #dc3545);
+  font-size: 13px;
+}
+
+.remove-pin-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.remove-pin-actions .btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}

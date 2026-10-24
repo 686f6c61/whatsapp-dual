@@ -47,7 +47,7 @@ beforeAll(async () => {
   globalThis.electronAPI = api;
 
   await import('../src/renderer/js/lock.js');
-  document.dispatchEvent(new Event('DOMContentLoaded'));
+  document.dispatchEvent(new window.Event('DOMContentLoaded', { bubbles: true }));
   await flush();
 });
 
@@ -79,6 +79,12 @@ describe('PIN entry', () => {
     pressKey('Backspace');
     expect(document.querySelectorAll('.pin-dot.filled')).toHaveLength(1);
     pressKey('Escape');
+  });
+
+  it('ignores digits typed with keyboard shortcut modifiers', () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '1', ctrlKey: true, bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '2', metaKey: true, bubbles: true }));
+    expect(document.querySelectorAll('.pin-dot.filled')).toHaveLength(0);
   });
 
   it('does not submit PINs shorter than 4 digits', async () => {
@@ -122,6 +128,39 @@ describe('unlock flow', () => {
     expect(attempts.classList.contains('danger')).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 550)); // error animation clears the PIN
   });
+
+  it('does not submit the same PIN twice while verification is pending', async () => {
+    let resolveUnlock;
+    api.security.unlock.mockClear().mockImplementation(() => new Promise((resolve) => {
+      resolveUnlock = resolve;
+    }));
+    for (const d of ['1', '2', '3', '4']) pressKey(d);
+    pressKey('Enter');
+    pressKey('Enter');
+    clickSubmit();
+
+    expect(api.security.unlock).toHaveBeenCalledTimes(1);
+    resolveUnlock({ success: true });
+    await flush();
+    pressKey('Escape');
+  });
+
+  it('does not let the error timeout clear newly entered digits', async () => {
+    api.security.unlock.mockClear().mockResolvedValue({
+      success: false,
+      message: 'Incorrect PIN',
+      remaining: 2,
+      delay: 0,
+    });
+    for (const d of ['9', '9', '9', '9']) pressKey(d);
+    pressKey('Enter');
+    await flush();
+    pressKey('5');
+
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    expect(document.querySelectorAll('.pin-dot.filled')).toHaveLength(1);
+    pressKey('Escape');
+  });
 });
 
 describe('reset modal', () => {
@@ -141,18 +180,22 @@ describe('reset modal', () => {
 });
 
 describe('lockout', () => {
-  it('shows the countdown and disables the numpad when locked out', async () => {
+  it('rechecks invalid lockout data and never shows a NaN countdown', async () => {
     api.security.unlock.mockClear().mockResolvedValue({
       success: false,
       locked: true,
-      remainingTime: 90000,
+      remainingTime: undefined,
     });
+    api.security.checkLockout.mockClear().mockResolvedValue({ locked: true, remainingTime: 90000 });
     for (const d of ['1', '1', '1', '1']) pressKey(d);
     pressKey('Enter');
     await flush();
+    await flush();
 
+    expect(api.security.checkLockout).toHaveBeenCalledTimes(1);
     expect(document.getElementById('lockout-timer').classList.contains('hidden')).toBe(false);
     expect(document.getElementById('lockout-countdown').textContent).toMatch(/^1:(30|29|28)$/);
+    expect(document.getElementById('lockout-countdown').textContent).not.toContain('NaN');
     const buttons = [...document.querySelectorAll('.numpad-btn')];
     expect(buttons.every((btn) => btn.disabled)).toBe(true);
 

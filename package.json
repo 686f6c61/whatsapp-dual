@@ -1,8 +1,9 @@
 {
   "name": "whatsapp-dual",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "WhatsApp Personal and Business in a single desktop app",
   "main": "src/main/main.js",
+  "desktopName": "whatsapp-dual",
   "author": {
     "name": "686f6c61",
     "email": "686f6c61@users.noreply.github.com"
@@ -37,35 +38,38 @@
     "build:snap": "node scripts/electron-builder-traversal.js --config build/electron-builder.yml --linux snap",
     "postinstall": "electron-builder install-app-deps",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:e2e": "playwright test --config=playwright.config.mjs",
+    "test:e2e:packaged": "node tests/e2e/instrument-package.mjs && WHATSAPP_DUAL_E2E_EXECUTABLE=\"$PWD/dist/linux-e2e/whatsapp-dual\" playwright test --config=playwright.config.mjs"
   },
   "dependencies": {
     "electron-store": "^11.0.2",
     "electron-updater": "^6.8.3"
   },
   "devDependencies": {
-    "@vitest/coverage-v8": "^4.1.10",
-    "electron": "41.10.6",
+    "@playwright/test": "^1.64.1",
+    "@vitest/coverage-v8": "^5.0.5",
+    "electron": "45.0.0",
     "electron-builder": "26.15.3",
-    "happy-dom": "^20.10.6",
-    "vitest": "^4.1.5"
+    "happy-dom": "^21.0.4",
+    "vitest": "^5.0.5"
   },
   "overrides": {
-    "@xmldom/xmldom": "0.9.10",
+    "@xmldom/xmldom": "0.9.12",
     "lodash": "4.18.1",
-    "vite": "8.0.16",
+    "vite": "8.3.5",
     "picomatch": "4.0.4",
     "minimatch@3.1.5": {
-      "brace-expansion": "1.1.18"
+      "brace-expansion": "1.1.21"
     },
     "minimatch@9.0.9": {
-      "brace-expansion": "2.1.4"
+      "brace-expansion": "2.1.7"
     },
     "minimatch@5.1.9": {
-      "brace-expansion": "2.1.4"
+      "brace-expansion": "2.1.7"
     },
     "minimatch@10.2.4": {
-      "brace-expansion": "5.0.9"
+      "brace-expansion": "5.0.12"
     }
   }
 }

@@ -37,12 +37,21 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libarchive-tools rpm
+          sudo apt-get install -y libarchive-tools rpm xvfb
+
+      - name: Run unit and integration tests
+        run: npm test
+
+      - name: Run Electron E2E tests
+        run: xvfb-run -a npm run test:e2e
 
       - name: Build for Linux (deb and AppImage only)
         run: npm run build:linux -- --linux deb AppImage
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run packaged Electron E2E tests
+        run: xvfb-run -a npm run test:e2e:packaged
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
@@ -118,7 +127,6 @@ jobs:
             dist/*.deb
             dist/*.AppImage
             dist/latest-linux.yml
-            dist/SHA256SUMS.txt
             dist/SHA256SUMS.txt
           draft: false
           prerelease: false

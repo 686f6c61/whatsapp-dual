@@ -1,6 +1,81 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import viewManager from '../src/main/view-manager.js';
+let viewManager;
+
+beforeEach(async () => {
+  vi.resetModules();
+  viewManager = await import('../src/main/view-manager.js');
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+function createExternalWebContents() {
+  const handlers = {};
+  const webContents = {
+    handlers,
+    on: vi.fn((event, handler) => { handlers[event] = handler; }),
+    setWindowOpenHandler: vi.fn(),
+    isDestroyed: vi.fn(() => false),
+    loadURL: vi.fn(),
+  };
+  viewManager.setupExternalLinkHandler(webContents);
+  return webContents;
+}
+
+function createManagedView() {
+  const downloadHandler = vi.fn();
+  const webContents = {
+    session: { removeListener: vi.fn() },
+    destroy: vi.fn(),
+    isDestroyed: vi.fn(() => false),
+  };
+  return { webContents, downloadHandler };
+}
+
+describe('view-manager URL validation', () => {
+  it.each([
+    'http://web.whatsapp.com',
+    'file:///etc/passwd',
+    'https://web.whatsapp.com.attacker.example',
+    'https://whatsapp.com.attacker.example',
+    'https://web.whatsapp.com@attacker.example',
+    'https://attacker.example/?next=https://web.whatsapp.com',
+  ])('rejects non-HTTPS or deceptive WhatsApp URL %s', (url) => {
+    expect(viewManager.isWhatsAppURL(url)).toBe(false);
+  });
+
+  it('accepts HTTPS WhatsApp domains and subdomains', () => {
+    expect(viewManager.isWhatsAppURL('https://web.whatsapp.com/')).toBe(true);
+    expect(viewManager.isWhatsAppURL('https://static.whatsapp.net/asset.js')).toBe(true);
+  });
+});
+
+describe('view-manager navigation recovery', () => {
+  it('blocks external redirects without blocking official ones', () => {
+    const webContents = createExternalWebContents();
+    const externalEvent = { preventDefault: vi.fn() };
+    const officialEvent = { preventDefault: vi.fn() };
+
+    webContents.handlers['will-redirect'](externalEvent, 'https://example.com');
+    webContents.handlers['will-redirect'](officialEvent, 'https://web.whatsapp.com/chat');
+
+    expect(externalEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(officialEvent.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it('returns to the official WhatsApp URL after external navigation', () => {
+    const webContents = createExternalWebContents();
+
+    webContents.handlers['did-navigate']({}, 'https://example.com/phishing');
+    expect(webContents.loadURL).toHaveBeenCalledWith('https://web.whatsapp.com');
+
+    webContents.loadURL.mockClear();
+    webContents.handlers['did-navigate']({}, 'https://web.whatsapp.com/chat');
+    expect(webContents.loadURL).not.toHaveBeenCalled();
+  });
+});
 
 describe('view-manager permission allowlist', () => {
   it('allows desktop notifications only for trusted WhatsApp origins', () => {
@@ -8,6 +83,12 @@ describe('view-manager permission allowlist', () => {
     expect(viewManager.isAllowedPermissionRequest('notifications', 'https://business.whatsapp.com')).toBe(true);
     expect(viewManager.isAllowedPermissionRequest('notifications', 'https://example.com')).toBe(false);
     expect(viewManager.isAllowedPermissionRequest('media', 'https://web.whatsapp.com')).toBe(false);
+  });
+
+  it('denies notification permissions while the app is locked', () => {
+    viewManager.setLockCheckFn(() => true);
+
+    expect(viewManager.isAllowedPermissionRequest('notifications', 'https://web.whatsapp.com')).toBe(false);
   });
 });
 
@@ -76,17 +157,57 @@ describe('view-manager lock guard', () => {
     const views = viewManager.getViews();
     views.personal = fakeView;
 
-    try {
-      viewManager.setLockCheckFn(() => true);
-      viewManager.switchAccount('personal', mainWindow);
-      expect(added).toEqual([]);
+    viewManager.setLockCheckFn(() => true);
+    viewManager.switchAccount('personal', mainWindow);
+    expect(added).toEqual([]);
 
-      viewManager.setLockCheckFn(() => false);
-      viewManager.switchAccount('personal', mainWindow);
-      expect(added).toEqual([fakeView]);
-    } finally {
-      viewManager.setLockCheckFn(() => false);
-      delete views.personal;
+    viewManager.setLockCheckFn(() => false);
+    viewManager.switchAccount('personal', mainWindow);
+    expect(added).toEqual([fakeView]);
+  });
+});
+
+describe('view-manager secure destruction', () => {
+  it('removes download listeners, destroys every view and resets unread state', () => {
+    const personal = createManagedView();
+    const business = createManagedView();
+    const onUnreadChanged = vi.fn();
+    Object.assign(viewManager.getViews(), { personal, business });
+    viewManager.setOnUnreadChanged(onUnreadChanged);
+
+    viewManager.destroyAllViews();
+
+    for (const view of [personal, business]) {
+      expect(view.webContents.session.removeListener).toHaveBeenCalledWith(
+        'will-download',
+        view.downloadHandler,
+      );
+      expect(view.webContents.destroy).toHaveBeenCalledOnce();
     }
+    expect(viewManager.getViews()).toEqual({});
+    expect(onUnreadChanged).toHaveBeenCalledWith(false);
+  });
+
+  it('detaches all child views before destroying them for lock', () => {
+    const personal = createManagedView();
+    const business = createManagedView();
+    Object.assign(viewManager.getViews(), { personal, business });
+    const mainWindow = {
+      contentView: {
+        children: [personal, business],
+        removeChildView: vi.fn(),
+      },
+    };
+
+    viewManager.secureViewsForLock(mainWindow);
+
+    expect(mainWindow.contentView.removeChildView).toHaveBeenCalledTimes(2);
+    expect(mainWindow.contentView.removeChildView).toHaveBeenNthCalledWith(1, personal);
+    expect(mainWindow.contentView.removeChildView).toHaveBeenNthCalledWith(2, business);
+    expect(mainWindow.contentView.removeChildView.mock.invocationCallOrder.at(-1))
+      .toBeLessThan(personal.webContents.destroy.mock.invocationCallOrder[0]);
+    expect(personal.webContents.destroy).toHaveBeenCalledOnce();
+    expect(business.webContents.destroy).toHaveBeenCalledOnce();
+    expect(viewManager.getViews()).toEqual({});
   });
 });

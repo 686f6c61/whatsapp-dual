@@ -64,6 +64,7 @@ extraResources:
 # --no-sandbox manually on systems where the sandbox cannot initialise.
 # =============================================================================
 linux:
+  syncDesktopName: true
   target:
     - target: deb
       arch:

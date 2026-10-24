@@ -242,6 +242,20 @@
     </footer>
   </div>
 
+  <dialog id="remove-pin-dialog" class="remove-pin-dialog" aria-labelledby="remove-pin-title" aria-describedby="remove-pin-description">
+    <form id="remove-pin-form" novalidate>
+      <h2 id="remove-pin-title" data-i18n="settings.removePin">Remove PIN</h2>
+      <p id="remove-pin-description" data-i18n="settings.removePinDescription">Enter your current PIN to confirm removal.</p>
+      <label for="remove-pin-input" data-i18n="setup.enterCurrent">Enter your current PIN</label>
+      <input id="remove-pin-input" class="remove-pin-input" type="password" autocomplete="current-password" inputmode="numeric" aria-describedby="remove-pin-error" required>
+      <p id="remove-pin-error" class="remove-pin-error js-hidden" role="alert" aria-live="assertive"></p>
+      <div class="remove-pin-actions">
+        <button id="btn-cancel-remove-pin" class="btn btn-secondary" type="button" data-i18n="settings.cancel">Cancel</button>
+        <button id="btn-confirm-remove-pin" class="btn btn-danger" type="submit" data-i18n="settings.removePin">Remove PIN</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Settings script: handles form interactions and IPC communication -->
   <script src="js/i18n-helper.js"></script>
   <script src="js/settings.js"></script>

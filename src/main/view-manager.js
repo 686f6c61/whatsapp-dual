@@ -86,6 +86,7 @@ function getCurrentAccount() { return state.currentAccount; }
 function isWhatsAppURL(url) {
   try {
     const urlObj = new URL(url);
+    if (urlObj.protocol !== 'https:') return false;
     const h = urlObj.hostname;
     return h === 'whatsapp.com' || h.endsWith('.whatsapp.com')
         || h === 'whatsapp.net' || h.endsWith('.whatsapp.net');
@@ -120,7 +121,9 @@ function isAllowedScheme(url) {
  * @returns {boolean} True if permission is allowed
  */
 function isAllowedPermissionRequest(permission, requestingOrigin = '') {
-  return permission === 'notifications' && isWhatsAppURL(requestingOrigin);
+  return !state.isLockedFn()
+    && permission === 'notifications'
+    && isWhatsAppURL(requestingOrigin);
 }
 
 // =============================================================================
@@ -166,19 +169,35 @@ function checkForUnreadMessages() {
  * @returns {void}
  */
 function setupExternalLinkHandler(webContents) {
-  webContents.setWindowOpenHandler(({ url }) => {
-    if (!isWhatsAppURL(url) && isAllowedScheme(url)) {
-      shell.openExternal(url).catch(err => console.error('Error opening external URL:', err));
-    }
+  let lastExternalOpenAt = 0;
+
+  const openExternal = (url, isUserGesture) => {
+    if (isUserGesture === false || !isAllowedScheme(url)) return;
+    const now = Date.now();
+    if (now - lastExternalOpenAt < 1000) return;
+    lastExternalOpenAt = now;
+    shell.openExternal(url).catch(err => console.error('Error opening external URL:', err));
+  };
+
+  webContents.setWindowOpenHandler(({ url, isUserGesture }) => {
+    if (!isWhatsAppURL(url)) openExternal(url, isUserGesture);
     return { action: 'deny' };
   });
 
   webContents.on('will-navigate', (event, url) => {
     if (!isWhatsAppURL(url)) {
       event.preventDefault();
-      if (isAllowedScheme(url)) {
-        shell.openExternal(url).catch(err => console.error('Error opening external URL:', err));
-      }
+      openExternal(url);
+    }
+  });
+
+  webContents.on('will-redirect', (event, url) => {
+    if (!isWhatsAppURL(url)) event.preventDefault();
+  });
+
+  webContents.on('did-navigate', (_event, url) => {
+    if (!isWhatsAppURL(url) && !webContents.isDestroyed()) {
+      webContents.loadURL(WHATSAPP_URL);
     }
   });
 }
@@ -192,21 +211,23 @@ function setupExternalLinkHandler(webContents) {
  * @returns {void}
  */
 function setupDownloadHandler(webContents) {
-  webContents.session.on('will-download', (event, item) => {
-    item.on('updated', (event, downloadState) => {
+  const handler = (_event, item) => {
+    item.on('updated', (_event, downloadState) => {
       if (downloadState === 'interrupted') {
         logger.debug(`Download interrupted: ${item.getFilename()}`);
       }
     });
 
-    item.once('done', (event, downloadState) => {
+    item.once('done', (_event, downloadState) => {
       if (downloadState === 'completed') {
         logger.debug(`Download completed: ${item.getFilename()}`);
       } else {
         logger.debug(`Download failed (${downloadState}): ${item.getFilename()}`);
       }
     });
-  });
+  };
+  webContents.session.on('will-download', handler);
+  return handler;
 }
 
 /**
@@ -255,7 +276,7 @@ function createAccountView(accountConfig) {
 
   view.webContents.loadURL(WHATSAPP_URL);
   setupExternalLinkHandler(view.webContents);
-  setupDownloadHandler(view.webContents);
+  view.downloadHandler = setupDownloadHandler(view.webContents);
 
   view.webContents.on('page-title-updated', () => {
     checkForUnreadMessages();
@@ -329,8 +350,9 @@ function updateViewBounds(mainWindow) {
  * @returns {void}
  */
 function switchAccount(accountId, mainWindow) {
-  if (!mainWindow || !state.views[accountId]) return;
-  if (state.isLockedFn()) return;
+  if (!mainWindow || state.isLockedFn()) return;
+  if (Object.keys(state.views).length === 0) createWhatsAppViews();
+  if (!state.views[accountId]) return;
 
   state.currentAccount = accountId;
 
@@ -372,6 +394,24 @@ function removeAllViews(mainWindow) {
   }
 }
 
+function destroyAllViews() {
+  for (const view of Object.values(state.views)) {
+    const contents = view?.webContents;
+    if (!contents || contents.isDestroyed()) continue;
+    if (view.downloadHandler) {
+      contents.session.removeListener('will-download', view.downloadHandler);
+    }
+    contents.destroy();
+  }
+  state.views = {};
+  state.onUnreadChanged(false);
+}
+
+function secureViewsForLock(mainWindow) {
+  removeAllViews(mainWindow);
+  destroyAllViews();
+}
+
 /**
  * Restores the current account view to the main window.
  *
@@ -379,9 +419,10 @@ function removeAllViews(mainWindow) {
  * @returns {void}
  */
 function restoreCurrentView(mainWindow) {
-  if (state.isLockedFn()) return;
+  if (!mainWindow || state.isLockedFn()) return;
+  if (Object.keys(state.views).length === 0) createWhatsAppViews();
   const view = state.views[state.currentAccount];
-  if (view && mainWindow) {
+  if (view) {
     mainWindow.contentView.children.slice().forEach(v => mainWindow.contentView.removeChildView(v));
     mainWindow.contentView.addChildView(view);
     updateViewBounds(mainWindow);
@@ -408,6 +449,8 @@ module.exports = {
   switchAccount,
   reloadActiveView,
   removeAllViews,
+  destroyAllViews,
+  secureViewsForLock,
   restoreCurrentView,
   // Handlers
   setupExternalLinkHandler,

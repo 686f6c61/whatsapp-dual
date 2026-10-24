@@ -16,7 +16,10 @@ let currentPIN = '';
 let isLocked = false;
 let lockoutEndTime = null;
 let lockoutInterval = null;
+let lockoutRequest = null;
+let inputDisableTimeout = null;
 let isSubmitting = false; // Q14 — debounce flag
+let pinRevision = 0;
 let translations = {}; // Q8 — i18n translations
 
 // =============================================================================
@@ -78,7 +81,12 @@ function addDigit(digit) {
     return;
   }
 
+  if ([...pinDots].some(dot => dot.classList.contains('error'))) {
+    currentPIN = '';
+    pinRevision += 1;
+  }
   currentPIN += digit;
+  pinRevision += 1;
   updatePINDisplay();
 }
 
@@ -86,11 +94,12 @@ function addDigit(digit) {
  * Remove the last digit from the PIN.
  */
 function removeDigit() {
-  if (isLocked || currentPIN.length === 0) {
+  if (isLocked || isSubmitting || currentPIN.length === 0) {
     return;
   }
 
   currentPIN = currentPIN.slice(0, -1);
+  pinRevision += 1;
   updatePINDisplay();
   clearStatus();
 }
@@ -100,6 +109,7 @@ function removeDigit() {
  */
 function clearPIN() {
   currentPIN = '';
+  pinRevision += 1;
   updatePINDisplay();
   clearStatus();
 }
@@ -122,6 +132,7 @@ function updatePINDisplay() {
  * Show error animation on PIN dots.
  */
 function showPINError() {
+  const revision = pinRevision;
   pinDots.forEach(dot => {
     if (dot.classList.contains('filled')) {
       dot.classList.add('error');
@@ -133,7 +144,9 @@ function showPINError() {
   setTimeout(() => {
     pinDots.forEach(dot => dot.classList.remove('error'));
     lockIcon.classList.remove('error');
-    clearPIN();
+    if (pinRevision === revision) {
+      clearPIN();
+    }
   }, 500);
 }
 
@@ -185,14 +198,44 @@ async function submitPIN() {
 // Lockout Handling
 // =============================================================================
 
+function isValidLockoutTime(remainingTime) {
+  return Number.isFinite(remainingTime) && remainingTime > 0;
+}
+
+async function refreshLockout() {
+  if (lockoutRequest) return lockoutRequest;
+
+  lockoutRequest = (async () => {
+    try {
+      const status = await globalThis.electronAPI.security.checkLockout();
+      if (status?.locked && isValidLockoutTime(status.remainingTime)) {
+        handleLockout(status.remainingTime);
+      }
+    } catch (error) {
+      console.error('Error checking lockout status:', error);
+    } finally {
+      lockoutRequest = null;
+    }
+  })();
+  return lockoutRequest;
+}
+
 /**
  * Handle lockout state.
  *
  * @param {number} remainingTime - Time remaining in lockout (ms)
  */
 function handleLockout(remainingTime) {
+  if (!isValidLockoutTime(remainingTime)) {
+    refreshLockout();
+    return;
+  }
+
   isLocked = true;
   lockoutEndTime = Date.now() + remainingTime;
+  clearInterval(lockoutInterval);
+  clearTimeout(inputDisableTimeout);
+  inputDisableTimeout = null;
 
   lockoutTimer.classList.remove('hidden');
   disableNumpad(true);
@@ -209,6 +252,7 @@ function updateLockoutCountdown() {
 
   if (remaining <= 0) {
     clearInterval(lockoutInterval);
+    lockoutInterval = null;
     lockoutTimer.classList.add('hidden');
     isLocked = false;
     disableNumpad(false);
@@ -230,9 +274,11 @@ function updateLockoutCountdown() {
  */
 function disableInput(duration) {
   disableNumpad(true);
+  clearTimeout(inputDisableTimeout);
 
-  setTimeout(() => {
-    disableNumpad(false);
+  inputDisableTimeout = setTimeout(() => {
+    inputDisableTimeout = null;
+    if (!isLocked) disableNumpad(false);
   }, duration);
 }
 
@@ -345,7 +391,7 @@ numpadButtons.forEach(btn => {
 
 // Keyboard input
 document.addEventListener('keydown', (e) => {
-  if (isLocked) return;
+  if (isLocked || e.ctrlKey || e.metaKey || e.altKey) return;
 
   if (e.key >= '0' && e.key <= '9') {
     addDigit(e.key);
@@ -413,5 +459,8 @@ async function init() {
   }
 }
 
-// Initialize on load
-document.addEventListener('DOMContentLoaded', init);
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', init, { once: true });
+} else {
+  init();
+}

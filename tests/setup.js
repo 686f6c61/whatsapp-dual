@@ -40,11 +40,53 @@ if (!global.__testStoreData) {
   global.__testStoreData = new Map();
 }
 
+function getNestedValue(key) {
+  const [root, ...path] = key.split('.');
+  let value = global.__testStoreData.get(root);
+  for (const part of path) {
+    if (!value || typeof value !== 'object') return undefined;
+    value = value[part];
+  }
+  return value;
+}
+
 class MockStore {
-  get(key, def) { return global.__testStoreData.has(key) ? global.__testStoreData.get(key) : def; }
-  set(key, val) { global.__testStoreData.set(key, val); }
-  has(key) { return global.__testStoreData.has(key); }
-  delete(key) { global.__testStoreData.delete(key); }
+  get(key, def) {
+    const value = getNestedValue(key);
+    return value === undefined ? def : value;
+  }
+  set(key, val) {
+    const [root, ...path] = key.split('.');
+    if (path.length === 0) {
+      global.__testStoreData.set(root, val);
+      return;
+    }
+    const object = { ...(global.__testStoreData.get(root) || {}) };
+    let target = object;
+    for (const part of path.slice(0, -1)) {
+      target[part] = { ...(target[part] || {}) };
+      target = target[part];
+    }
+    target[path.at(-1)] = val;
+    global.__testStoreData.set(root, object);
+  }
+  has(key) { return getNestedValue(key) !== undefined; }
+  delete(key) {
+    const [root, ...path] = key.split('.');
+    if (path.length === 0) {
+      global.__testStoreData.delete(root);
+      return;
+    }
+    const object = { ...(global.__testStoreData.get(root) || {}) };
+    let target = object;
+    for (const part of path.slice(0, -1)) {
+      if (!target[part] || typeof target[part] !== 'object') return;
+      target[part] = { ...target[part] };
+      target = target[part];
+    }
+    delete target[path.at(-1)];
+    global.__testStoreData.set(root, object);
+  }
 }
 
 // Patch Module._cache to inject mocks

@@ -8,7 +8,7 @@
  * @license MIT
  */
 
-const { app, dialog } = require('electron');
+const { app, dialog, safeStorage } = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -20,6 +20,7 @@ const logger = require('../../shared/logger');
 const deps = {
   store: null,
   resetFailedAttempts: null,
+  beforeDelete: null,
 };
 
 /**
@@ -28,10 +29,12 @@ const deps = {
  * @param {object} injected
  * @param {object}   injected.store
  * @param {Function} injected.resetFailedAttempts
+ * @param {Function} [injected.beforeDelete] - Synchronous view cleanup hook
  */
 function inject(injected) {
   deps.store = injected.store;
   deps.resetFailedAttempts = injected.resetFailedAttempts;
+  deps.beforeDelete = injected.beforeDelete || null;
 }
 
 // ---------------------------------------------------------------------------
@@ -46,7 +49,11 @@ function secureSessionFiles() {
     // The electron-store config holds the PIN hash, failed-attempt counters
     // and session hashes; keep it readable by the owner only so a local
     // user cannot reset security state by editing it
-    const configPath = path.join(app.getPath('userData'), 'config.json');
+    const userDataPath = app.getPath('userData');
+    fs.mkdirSync(userDataPath, { recursive: true, mode: 0o700 });
+    fs.chmodSync(userDataPath, 0o700);
+
+    const configPath = path.join(userDataPath, 'config.json');
     if (fs.existsSync(configPath)) {
       fs.chmodSync(configPath, 0o600); // rw-------
     }
@@ -100,93 +107,147 @@ function setPermissionsRecursive(dirPath) {
 // Integrity hashes
 // ---------------------------------------------------------------------------
 
+const INTEGRITY_RECORD_VERSION = 2;
+const HMAC_ALGORITHM = 'hmac-sha256';
+const HASH_ALGORITHM = 'sha256';
+
 /**
- * Calculate hash of session files for integrity verification.
+ * Calculate a deterministic SHA-256 hash of session files. Each entry contains
+ * its normalized relative path and explicit path/content lengths.
  *
  * @param {string} partition - Partition name
- * @returns {string|null} Hash or null if error
+ * @returns {string|null} Hash, or null when the partition does not exist
+ * @throws {Error} When a directory or file cannot be read
  */
 function calculateSessionHash(partition) {
-  try {
-    const sessionPath = path.join(app.getPath('userData'), 'Partitions', partition);
+  return calculateSessionDigest(partition);
+}
 
-    if (!fs.existsSync(sessionPath)) {
-      return null;
-    }
+function calculateSessionDigest(partition, key = null, legacy = false) {
+  const sessionPath = path.join(app.getPath('userData'), 'Partitions', partition);
 
-    const hash = crypto.createHash('sha256');
-    const files = getFilesRecursive(sessionPath);
-
-    for (const file of files) {
-      try {
-        const content = fs.readFileSync(file);
-        hash.update(content);
-      } catch (e) {
-        // Skip files that can't be read (locked by Chromium, etc.)
-        console.error(`Skipping unreadable file ${file}:`, e.message);
-      }
-    }
-
-    return hash.digest('hex');
-  } catch (error) {
-    console.error('Error calculating session hash:', error);
+  if (!fs.existsSync(sessionPath)) {
     return null;
   }
+
+  const hash = key
+    ? crypto.createHmac('sha256', key)
+    : crypto.createHash('sha256');
+  const files = getFilesRecursive(sessionPath, !legacy);
+
+  for (const file of files) {
+    const content = fs.readFileSync(file);
+
+    if (legacy) {
+      hash.update(content);
+      continue;
+    }
+
+    const relativePath = path.relative(sessionPath, file).split(path.sep).join('/');
+    const pathBytes = Buffer.from(relativePath, 'utf8');
+    const pathLength = Buffer.alloc(8);
+    const contentLength = Buffer.alloc(8);
+    pathLength.writeBigUInt64BE(BigInt(pathBytes.length));
+    contentLength.writeBigUInt64BE(BigInt(content.length));
+    hash.update(pathLength);
+    hash.update(pathBytes);
+    hash.update(contentLength);
+    hash.update(content);
+  }
+
+  return hash.digest('hex');
 }
 
 /**
  * Get all files recursively from a directory.
  *
  * @param {string} dirPath - Directory path
+ * @param {boolean} sort - Whether to sort entries for deterministic hashing
  * @returns {string[]} Array of file paths
+ * @throws {Error} When a directory cannot be read
  */
-function getFilesRecursive(dirPath) {
+function getFilesRecursive(dirPath, sort = true) {
   const files = [];
+  const items = fs.readdirSync(dirPath);
+  if (sort) items.sort();
 
-  try {
-    const items = fs.readdirSync(dirPath);
+  for (const item of items) {
+    const fullPath = path.join(dirPath, item);
+    const stat = fs.lstatSync(fullPath);
 
-    for (const item of items) {
-      const fullPath = path.join(dirPath, item);
-      const stat = fs.lstatSync(fullPath);
-
-      if (stat.isSymbolicLink()) {
-        continue;
-      }
-
-      if (stat.isDirectory()) {
-        files.push(...getFilesRecursive(fullPath));
-      } else {
-        files.push(fullPath);
-      }
+    if (stat.isSymbolicLink()) {
+      continue;
     }
-  } catch (error) {
-    // Directory may not be readable; log and return partial results
-    console.error(`Error reading directory ${dirPath}:`, error.message);
+
+    if (stat.isDirectory()) {
+      files.push(...getFilesRecursive(fullPath, sort));
+    } else {
+      files.push(fullPath);
+    }
   }
 
-  return files;
+  return sort ? files.sort() : files;
+}
+
+function isSafeStorageAvailable() {
+  return Boolean(safeStorage && safeStorage.isEncryptionAvailable());
 }
 
 /**
- * Save session hashes for integrity verification.
+ * Save a versioned integrity record. HMAC keys are randomly generated for each
+ * record and only their safeStorage-encrypted form is persisted.
+ *
+ * @returns {object} The saved record
  */
 function saveSessionHashes() {
-  try {
-    const hashes = {
-      personal: calculateSessionHash('persist:whatsapp-personal'),
-      business: calculateSessionHash('persist:whatsapp-business'),
-      timestamp: Date.now()
-    };
+  const authenticated = isSafeStorageAvailable();
+  const key = authenticated ? crypto.randomBytes(32) : null;
+  const hashes = {
+    version: INTEGRITY_RECORD_VERSION,
+    algorithm: authenticated ? HMAC_ALGORITHM : HASH_ALGORITHM,
+    authenticated,
+    personal: calculateSessionDigest('persist:whatsapp-personal', key),
+    business: calculateSessionDigest('persist:whatsapp-business', key),
+    timestamp: Date.now()
+  };
 
-    deps.store.set('security.sessionHashes', hashes);
+  if (authenticated) {
+    hashes.encryptedKey = safeStorage.encryptString(key.toString('base64')).toString('base64');
+  }
+
+  deps.store.set('security.sessionHashes', hashes);
+  return hashes;
+}
+
+function digestsMatch(current, saved) {
+  if (typeof saved !== 'string' || !/^[0-9a-f]{64}$/.test(saved)) return false;
+  if (typeof current !== 'string' || !/^[0-9a-f]{64}$/.test(current)) return false;
+  return crypto.timingSafeEqual(Buffer.from(current, 'hex'), Buffer.from(saved, 'hex'));
+}
+
+function getRecordKey(saved) {
+  if (typeof saved.encryptedKey !== 'string') {
+    throw new Error('Integrity record has no encrypted HMAC key');
+  }
+  const encrypted = Buffer.from(saved.encryptedKey, 'base64');
+  const key = Buffer.from(safeStorage.decryptString(encrypted), 'base64');
+  if (key.length !== 32) throw new Error('Integrity record contains an invalid HMAC key');
+  return key;
+}
+
+function verifyAccount(partition, savedDigest, key, legacy) {
+  if (!savedDigest) return { ok: true };
+  try {
+    const current = calculateSessionDigest(partition, key, legacy);
+    return { ok: digestsMatch(current, savedDigest) };
   } catch (error) {
-    console.error('Error saving session hashes:', error);
+    return { ok: false, error: error.message };
   }
 }
 
 /**
- * Verify session integrity.
+ * Verify session integrity. Legacy unversioned SHA-256 records are migrated to
+ * the current format only after both stored digests verify successfully.
  *
  * @returns {object} Integrity status for each account
  */
@@ -194,21 +255,62 @@ function verifySessionIntegrity() {
   const saved = deps.store.get('security.sessionHashes');
 
   if (!saved) {
-    return { verified: true, firstRun: true };
+    return { verified: true, firstRun: true, authenticated: false };
   }
 
-  const currentPersonal = calculateSessionHash('persist:whatsapp-personal');
-  const currentBusiness = calculateSessionHash('persist:whatsapp-business');
-
-  const personalOk = !saved.personal || currentPersonal === saved.personal;
-  const businessOk = !saved.business || currentBusiness === saved.business;
-
-  return {
-    verified: personalOk && businessOk,
-    personal: personalOk,
-    business: businessOk,
+  const legacy = !saved.version || saved.version === 1;
+  const authenticated = !legacy && saved.authenticated === true;
+  const result = {
+    verified: false,
+    personal: false,
+    business: false,
+    authenticated,
     lastCheck: saved.timestamp
   };
+
+  if (!legacy && saved.version !== INTEGRITY_RECORD_VERSION) {
+    result.error = `Unsupported integrity record version: ${saved.version}`;
+    return result;
+  }
+
+  let key = null;
+  try {
+    if (legacy || (!authenticated && saved.algorithm === HASH_ALGORITHM)) {
+      key = null;
+    } else if (authenticated && saved.algorithm === HMAC_ALGORITHM) {
+      key = getRecordKey(saved);
+    } else {
+      throw new Error('Invalid integrity record algorithm or authentication metadata');
+    }
+  } catch (error) {
+    result.error = error.message;
+    return result;
+  }
+
+  const personal = verifyAccount('persist:whatsapp-personal', saved.personal, key, legacy);
+  const business = verifyAccount('persist:whatsapp-business', saved.business, key, legacy);
+  result.personal = personal.ok;
+  result.business = business.ok;
+  result.verified = personal.ok && business.ok;
+
+  if (personal.error || business.error) {
+    result.errors = {};
+    if (personal.error) result.errors.personal = personal.error;
+    if (business.error) result.errors.business = business.error;
+  }
+
+  const shouldMigrate = legacy || (!authenticated && isSafeStorageAvailable());
+  if (shouldMigrate && result.verified) {
+    try {
+      saveSessionHashes();
+      result.migrated = true;
+    } catch (error) {
+      result.migrated = false;
+      result.migrationError = error.message;
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -245,7 +347,9 @@ function showIntegrityWarning() {
  * @param {string} filePath - Path to file
  */
 function secureDeleteFile(filePath) {
-  let fd;
+  let fd = null;
+  let overwriteError = null;
+
   try {
     // Open file directly to avoid TOCTOU race (CWE-367)
     fd = fs.openSync(filePath, 'r+');
@@ -260,91 +364,128 @@ function secureDeleteFile(filePath) {
 
     fs.closeSync(fd);
     fd = null;
-    fs.unlinkSync(filePath);
-  } catch (secureDeleteError) {
-    if (fd) {
-      try { fs.closeSync(fd); } catch (_) { /* already closed */ }
-    }
-    if (secureDeleteError.code === 'ENOENT') return;
-    console.error(`Secure delete failed for ${filePath}:`, secureDeleteError.message);
-    try {
-      fs.unlinkSync(filePath);
-    } catch (e) {
-      console.error(`Failed to delete file ${filePath}:`, e.message);
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    overwriteError = error;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch (error) {
+        if (!overwriteError) overwriteError = error;
+      }
     }
   }
+
+  try {
+    fs.unlinkSync(filePath);
+  } catch (unlinkError) {
+    if (unlinkError.code === 'ENOENT') return;
+    const errors = overwriteError ? [overwriteError, unlinkError] : [unlinkError];
+    throw deletionError(`Failed to delete file ${filePath}`, errors);
+  }
+}
+
+function deletionError(message, errors) {
+  const detail = errors.map(error => error.message).join('; ');
+  const error = new Error(`${message}: ${detail}`);
+  error.cause = errors.length === 1 ? errors[0] : new AggregateError(errors, message);
+  return error;
 }
 
 /**
  * Securely delete a session partition.
  *
  * @param {string} partition - Partition name
+ * @throws {Error} When cleanup, traversal or deletion fails
  */
 function secureDeleteSession(partition) {
-  try {
-    const sessionPath = path.join(app.getPath('userData'), 'Partitions', partition);
+  const sessionPath = path.join(app.getPath('userData'), 'Partitions', partition);
 
-    if (!fs.existsSync(sessionPath)) {
-      return;
-    }
-
-    const files = getFilesRecursive(sessionPath);
-
-    for (const file of files) {
-      secureDeleteFile(file);
-    }
-
-    // Remove empty directories
-    fs.rmSync(sessionPath, { recursive: true, force: true });
-
-    logger.debug(`Session ${partition} securely deleted`);
-  } catch (error) {
-    console.error(`Error deleting session ${partition}:`, error);
+  if (!fs.existsSync(sessionPath)) {
+    return;
   }
+
+  if (deps.beforeDelete) deps.beforeDelete(partition);
+
+  const errors = [];
+  let files = [];
+  try {
+    files = getFilesRecursive(sessionPath);
+  } catch (error) {
+    errors.push(error);
+  }
+
+  for (const file of files) {
+    try {
+      secureDeleteFile(file);
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+
+  try {
+    fs.rmSync(sessionPath, { recursive: true, force: true });
+  } catch (error) {
+    errors.push(error);
+  }
+
+  if (errors.length) {
+    throw deletionError(`Failed to securely delete session ${partition}`, errors);
+  }
+
+  logger.debug(`Session ${partition} securely deleted`);
 }
 
 /**
- * Securely delete all sessions.
+ * Securely delete all sessions. Both partitions are attempted, but integrity
+ * state is removed only after both deletions succeed.
+ *
+ * @throws {Error} When either partition or the stored state cannot be deleted
  */
 function secureDeleteAllSessions() {
-  secureDeleteSession('persist:whatsapp-personal');
-  secureDeleteSession('persist:whatsapp-business');
+  const errors = [];
+  for (const partition of ['persist:whatsapp-personal', 'persist:whatsapp-business']) {
+    try {
+      secureDeleteSession(partition);
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+
+  if (errors.length) {
+    throw deletionError('Failed to securely delete all sessions', errors);
+  }
+
   deps.store.delete('security.sessionHashes');
 }
 
 /**
  * Reset the entire app (delete PIN and sessions).
+ *
+ * @returns {Promise<boolean>} Whether the confirmed reset completed
  */
-function resetApp() {
-  return new Promise((resolve) => {
-    dialog.showMessageBox({
-      type: 'warning',
-      title: 'Reset App',
-      message: 'This will delete all WhatsApp sessions and remove PIN protection.',
-      detail: 'You will need to scan QR codes again to log in.',
-      buttons: ['Cancel', 'Reset Everything'],
-      defaultId: 0,
-      cancelId: 0
-    }).then(result => {
-      if (result.response === 1) {
-        // Delete PIN
-        deps.store.delete('security.pinData');
-        deps.store.set('security.pinEnabled', false);
-        deps.resetFailedAttempts();
-
-        // Delete sessions
-        secureDeleteAllSessions();
-
-        // Relaunch app
-        app.relaunch();
-        app.exit(0);
-
-        resolve(true);
-      } else {
-        resolve(false);
-      }
-    });
+async function resetApp() {
+  const result = await dialog.showMessageBox({
+    type: 'warning',
+    title: 'Reset App',
+    message: 'This will delete all WhatsApp sessions and remove PIN protection.',
+    detail: 'You will need to scan QR codes again to log in.',
+    buttons: ['Cancel', 'Reset Everything'],
+    defaultId: 0,
+    cancelId: 0
   });
+
+  if (result.response !== 1) return false;
+
+  secureDeleteAllSessions();
+  deps.store.delete('security.pinData');
+  deps.store.set('security.pinEnabled', false);
+  deps.resetFailedAttempts();
+
+  app.relaunch();
+  app.exit(0);
+  return true;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 let lockController;
 let storeData;
@@ -29,7 +29,27 @@ beforeEach(async () => {
   });
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe('lock-controller', () => {
+  it('marks the initial lock transition before invoking the callback once', () => {
+    let lockedDuringCallback = false;
+    onLock.mockImplementation(() => {
+      lockedDuringCallback = lockController.isAppLocked();
+    });
+
+    expect(lockController.isAppLocked()).toBe(false);
+    lockController.initAutoLock({}, onLock, () => {});
+    lockController.lockApp();
+    lockController.lockApp();
+
+    expect(lockController.isAppLocked()).toBe(true);
+    expect(lockedDuringCallback).toBe(true);
+    expect(onLock).toHaveBeenCalledOnce();
+  });
+
   it('clears any existing timer when auto-lock gets disabled', () => {
     lockController.initAutoLock({}, onLock, () => {});
 

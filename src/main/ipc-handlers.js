@@ -92,6 +92,7 @@ function registerIPCHandlers({ store, windowManager, viewManager, security, rebu
     const windows = {
       settings: windowManager.getSettingsWindow(),
       lock: windowManager.getLockWindow(),
+      pinSetup: windowManager.getPINSetupWindow(),
       main: windowManager.getMainWindow(),
     };
 
@@ -100,7 +101,19 @@ function registerIPCHandlers({ store, windowManager, viewManager, security, rebu
       allowed[name] = windows[name];
     }
 
-    return isAuthorizedSender(event, allowed);
+    if (!isAuthorizedSender(event, allowed)) return false;
+    const pages = {
+      settings: '/renderer/settings.html',
+      lock: '/renderer/lock.html',
+      pinSetup: '/renderer/lock-setup.html',
+    };
+    try {
+      const url = new URL(event.sender.getURL());
+      return url.protocol === 'file:'
+        && allowedWindowNames.some((name) => url.pathname.endsWith(pages[name]));
+    } catch {
+      return false;
+    }
   }
 
   // ===========================================================================
@@ -163,7 +176,7 @@ function registerIPCHandlers({ store, windowManager, viewManager, security, rebu
 
   /** Return translations for the current language */
   ipcMain.handle('i18n:getTranslations', (event) => {
-    if (!validateWindowSender(event, ['settings', 'lock'])) return {};
+    if (!validateWindowSender(event, ['settings', 'lock', 'pinSetup'])) return {};
     return i18n.getAllTranslations();
   });
 
@@ -206,25 +219,21 @@ function registerIPCHandlers({ store, windowManager, viewManager, security, rebu
   // Security IPC
   // ===========================================================================
 
-  /** Handle PIN setup completion - close setup window and notify settings (B5 fix) */
   ipcMain.on('security:pinSetupComplete', (event) => {
-    if (!validateWindowSender(event, ['lock'])) return;
-    windowManager.hideLockScreen({
-      restoreCurrentView: () => viewManager.restoreCurrentView(windowManager.getMainWindow())
-    });
-    // Notify settings window that PIN setup is done
+    if (security.isAppLocked() || !windowManager.getPINSetupMode()
+      || !validateWindowSender(event, ['pinSetup'])) return;
+    if (windowManager.getPINSetupMode() === 'setup' && !security.isPINSet()) return;
+    windowManager.closePINSetupScreen();
     const settingsWindow = windowManager.getSettingsWindow();
     if (settingsWindow && !settingsWindow.isDestroyed()) {
       settingsWindow.webContents.send('security:pinSetupDone');
     }
   });
 
-  /** Handle skip PIN setup - close setup window and show main app */
   ipcMain.on('security:skipPINSetup', (event) => {
-    if (!validateWindowSender(event, ['lock'])) return;
-    windowManager.hideLockScreen({
-      restoreCurrentView: () => viewManager.restoreCurrentView(windowManager.getMainWindow())
-    });
+    if (security.isAppLocked() || !windowManager.getPINSetupMode()
+      || !validateWindowSender(event, ['pinSetup'])) return;
+    windowManager.closePINSetupScreen();
   });
 
   /** Handle manual lock request from settings or menu */

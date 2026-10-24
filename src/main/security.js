@@ -18,6 +18,7 @@
 const { ipcMain } = require('electron');
 
 const { isAuthorizedSender } = require('./sender-validation');
+const { isWhatsAppURL } = require('./view-manager');
 const pinManager = require('./security/pin-manager');
 const lockController = require('./security/lock-controller');
 const sessionProtection = require('./security/session-protection');
@@ -60,6 +61,14 @@ function initStore(sharedStore) {
   });
 }
 
+function setBeforeSessionDelete(callback) {
+  sessionProtection.inject({
+    store,
+    resetFailedAttempts: pinManager.resetFailedAttempts,
+    beforeDelete: callback,
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Settings (touch multiple domains, so they stay in the facade)
 // ---------------------------------------------------------------------------
@@ -89,25 +98,38 @@ function getSecuritySettings() {
  *
  * @param {object} settings - Settings to update
  */
-function updateSecuritySettings(settings) {
-  const validators = {
-    autoLockEnabled:     (v) => typeof v === 'boolean',
-    autoLockTimeout:     (v) => Number.isInteger(v) && v >= 1 && v <= 30,
-    lockOnSuspend:       (v) => typeof v === 'boolean',
-    lockOnScreenLock:    (v) => typeof v === 'boolean',
-    maxAttempts:         (v) => Number.isInteger(v) && v >= 3 && v <= 20,
-    lockoutDuration:     (v) => Number.isInteger(v) && v >= 1 && v <= 120,
-    deleteOnMaxAttempts: (v) => typeof v === 'boolean',
-  };
+const SECURITY_VALIDATORS = {
+  autoLockEnabled: (v) => typeof v === 'boolean',
+  autoLockTimeout: (v) => Number.isInteger(v) && v >= 1 && v <= 30,
+  lockOnSuspend: (v) => typeof v === 'boolean',
+  lockOnScreenLock: (v) => typeof v === 'boolean',
+  maxAttempts: (v) => Number.isInteger(v) && v >= 3 && v <= 20,
+  lockoutDuration: (v) => Number.isInteger(v) && v >= 1 && v <= 120,
+  deleteOnMaxAttempts: (v) => typeof v === 'boolean',
+};
 
-  for (const [key, validate] of Object.entries(validators)) {
-    if (Object.hasOwn(settings, key) && validate(settings[key])) {
-      store.set(`security.${key}`, settings[key]);
+function saveSecuritySettings(settings) {
+  if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) return false;
+
+  const updates = {};
+  for (const [key, value] of Object.entries(settings)) {
+    if (key === 'pinEnabled') {
+      if (typeof value !== 'boolean') return false;
+      if (value && !pinManager.isPINSet()) return false;
+      if (!value && pinManager.isPINEnabled()) return false;
+    } else {
+      if (!SECURITY_VALIDATORS[key]?.(value)) return false;
     }
+    updates[key] = value;
   }
 
-  // Reinitialize auto-lock timer with new settings
+  store.set('security', { ...store.get('security', {}), ...updates });
   lockController.resetLockTimer();
+  return true;
+}
+
+function updateSecuritySettings(settings) {
+  return saveSecuritySettings(settings);
 }
 
 // ---------------------------------------------------------------------------
@@ -117,100 +139,111 @@ function updateSecuritySettings(settings) {
 /**
  * Register IPC handlers for security operations.
  *
- * @param {Function} [getWindows] - Callback that returns { settings, lock, main } window refs
+ * @param {Function} getWindows - Returns settings, lock, pinSetup, setup mode and remote views
  */
 function registerIPCHandlers(getWindows) {
-  /**
-   * Validates that the IPC event sender is one of our known windows.
-   * Prevents rogue webContents from invoking security-sensitive handlers.
-   *
-   * @param {Electron.IpcMainInvokeEvent} event - IPC event
-   * @returns {boolean} True if sender is authorized
-   */
-  function validateSender(event) {
-    if (!getWindows) return true;
-    return isAuthorizedSender(event, getWindows());
-  }
-  // PIN operations (read-only — no sender validation needed)
-  ipcMain.handle('security:isPINSet', () => pinManager.isPINSet());
-  ipcMain.handle('security:isPINEnabled', () => pinManager.isPINEnabled());
+  const localPages = {
+    settings: '/renderer/settings.html',
+    lock: '/renderer/lock.html',
+    pinSetup: '/renderer/lock-setup.html',
+  };
 
-  // PIN operations (mutating — validate sender)
+  function validateSender(event, roles, { requireUnlocked = false } = {}) {
+    const windows = getWindows();
+    const allowed = {};
+    for (const role of roles) allowed[role] = windows[role];
+    if (!isAuthorizedSender(event, allowed)) return false;
+    if (requireUnlocked && lockController.isAppLocked()) return false;
+
+    const url = event.sender.getURL();
+    return roles.some((role) => {
+      if (role === 'views') return isWhatsAppURL(url);
+      if (role === 'main') return url === '';
+      try {
+        const parsed = new URL(url);
+        return parsed.protocol === 'file:' && parsed.pathname.endsWith(localPages[role]);
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  const unauthorized = () => ({ success: false, message: 'Unauthorized' });
+  const validPIN = (pin) => typeof pin === 'string' && /^\d{4,8}$/.test(pin);
+
+  ipcMain.handle('security:isPINSet', (event) => {
+    return validateSender(event, ['settings', 'pinSetup'], { requireUnlocked: true })
+      ? pinManager.isPINSet()
+      : false;
+  });
+  ipcMain.handle('security:isPINEnabled', (event) => {
+    return validateSender(event, ['settings', 'pinSetup'], { requireUnlocked: true })
+      ? pinManager.isPINEnabled()
+      : false;
+  });
   ipcMain.handle('security:setPIN', (event, pin) => {
-    if (!validateSender(event)) return { success: false, message: 'Unauthorized' };
-    if (typeof pin !== 'string') return { success: false, message: 'Invalid input' };
-    return { success: pinManager.setPIN(pin) };
+    if (getWindows().pinSetupMode !== 'setup'
+      || !validateSender(event, ['pinSetup'], { requireUnlocked: true })) return unauthorized();
+    if (!validPIN(pin)) return { success: false, message: 'Invalid input' };
+    const success = pinManager.setPIN(pin);
+    if (success) lockController.resetLockTimer();
+    return { success };
   });
   ipcMain.handle('security:verifyPIN', (event, pin) => {
-    if (!validateSender(event)) return { success: false, message: 'Unauthorized' };
-    if (typeof pin !== 'string') return { success: false, message: 'Invalid input' };
+    if (!validateSender(event, ['pinSetup'], { requireUnlocked: true })) return unauthorized();
+    if (!validPIN(pin)) return { success: false, message: 'Invalid input' };
     return pinManager.verifyPIN(pin);
   });
   ipcMain.handle('security:changePIN', (event, currentPIN, newPIN) => {
-    if (!validateSender(event)) return { success: false, message: 'Unauthorized' };
-    if (typeof currentPIN !== 'string' || typeof newPIN !== 'string') return { success: false, message: 'Invalid input' };
+    if (getWindows().pinSetupMode !== 'change'
+      || !validateSender(event, ['pinSetup'], { requireUnlocked: true })) return unauthorized();
+    if (!validPIN(currentPIN) || !validPIN(newPIN)) return { success: false, message: 'Invalid input' };
     return pinManager.changePIN(currentPIN, newPIN);
   });
   ipcMain.handle('security:removePIN', (event, pin) => {
-    if (!validateSender(event)) return { success: false, message: 'Unauthorized' };
-    if (typeof pin !== 'string' || !pin) return { success: false, message: 'PIN is required' };
-    return pinManager.removePIN(pin);
+    if (!validateSender(event, ['settings'], { requireUnlocked: true })) return unauthorized();
+    if (!validPIN(pin)) return { success: false, message: 'Invalid input' };
+    const result = pinManager.removePIN(pin);
+    if (result.success) lockController.resetLockTimer();
+    return result;
   });
-
-  // Lock operations (read-only)
-  ipcMain.handle('security:isLocked', () => lockController.isAppLocked());
-  // Lock operations (mutating — validate sender)
+  ipcMain.handle('security:isLocked', (event) => {
+    return validateSender(event, ['settings', 'lock']) ? lockController.isAppLocked() : true;
+  });
   ipcMain.handle('security:unlock', (event, pin) => {
-    if (!validateSender(event)) return { success: false, message: 'Unauthorized' };
-    if (typeof pin !== 'string') return { success: false, message: 'Invalid input' };
+    if (!validateSender(event, ['lock'])) return unauthorized();
+    if (!validPIN(pin)) return { success: false, message: 'Invalid input' };
     return lockController.unlockApp(pin);
   });
   ipcMain.handle('security:lock', (event) => {
-    if (!validateSender(event)) return false;
+    if (!validateSender(event, ['settings'], { requireUnlocked: true })) return false;
     lockController.lockApp();
     return true;
   });
-
-  // Lockout check (read-only — B4 fix)
-  ipcMain.handle('security:checkLockout', () => pinManager.checkLockout());
-
-  // Settings (read-only)
-  ipcMain.handle('security:getSettings', () => getSecuritySettings());
-  // Settings (mutating — validate sender)
+  ipcMain.handle('security:checkLockout', (event) => {
+    return validateSender(event, ['lock'])
+      ? pinManager.checkLockout()
+      : { locked: true, remainingTime: 0 };
+  });
+  ipcMain.handle('security:getSettings', (event) => {
+    return validateSender(event, ['settings'], { requireUnlocked: true })
+      ? getSecuritySettings()
+      : null;
+  });
   ipcMain.handle('security:updateSettings', (event, settings) => {
-    if (!validateSender(event)) return false;
-    if (typeof settings !== 'object' || settings === null) return false;
-    updateSecuritySettings(settings);
-    return true;
+    if (!validateSender(event, ['settings'], { requireUnlocked: true })) return false;
+    return updateSecuritySettings(settings);
   });
   ipcMain.handle('security:saveSettings', (event, settings) => {
-    if (!validateSender(event)) return false;
-    if (typeof settings !== 'object' || settings === null) return false;
-    // Handle pinEnabled separately (can only enable if a PIN is set)
-    let pinEnabledApplied = true;
-    if (Object.hasOwn(settings, 'pinEnabled')) {
-      if (settings.pinEnabled && !pinManager.isPINSet()) {
-        pinEnabledApplied = false;
-      } else {
-        store.set('security.pinEnabled', settings.pinEnabled);
-      }
-    }
-    // Update other settings
-    updateSecuritySettings(settings);
-    // Report failure if part of the payload could not be applied so the
-    // renderer never believes an ignored pinEnabled request was saved
-    return pinEnabledApplied;
+    if (!validateSender(event, ['settings'], { requireUnlocked: true })) return false;
+    return saveSecuritySettings(settings);
   });
-
-  // Reset (mutating — validate sender)
   ipcMain.handle('security:resetApp', async (event) => {
-    if (!validateSender(event)) return false;
+    if (!validateSender(event, ['lock'])) return false;
     return await sessionProtection.resetApp();
   });
-
-  // Activity (to reset timer)
   ipcMain.on('security:activity', (event) => {
-    if (!validateSender(event)) return;
+    if (!validateSender(event, ['views'], { requireUnlocked: true })) return;
     lockController.resetLockTimer();
   });
 }
@@ -221,6 +254,7 @@ function registerIPCHandlers(getWindows) {
 module.exports = {
   // Init
   initStore,
+  setBeforeSessionDelete,
 
   // PIN (from pin-manager)
   isPINSet: pinManager.isPINSet,

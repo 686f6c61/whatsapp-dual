@@ -90,6 +90,8 @@ Desktop.ini
 # =============================================================================
 coverage/
 .nyc_output/
+test-results/
+playwright-report/
 
 # =============================================================================
 # Internal Documentation (audits, reports, plans, ADRs)

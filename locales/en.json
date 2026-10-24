@@ -41,6 +41,7 @@
     "setupPin": "Set up PIN",
     "changePin": "Change PIN",
     "removePin": "Remove PIN",
+    "removePinDescription": "Enter your current PIN to confirm removal.",
     "autoLock": "Auto-lock",
     "autoLockEnabled": "Auto-lock after inactivity",
     "autoLockTimeout": "Lock after",

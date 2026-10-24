@@ -17,6 +17,8 @@ let step = 1; // 0 = verify current PIN, 1 = enter new PIN, 2 = confirm PIN
 let translations = {}; // Q8 — i18n translations
 const setupMode = new URLSearchParams(globalThis.location.search).get('mode') === 'change' ? 'change' : 'setup';
 let verifiedCurrentPIN = '';
+let isSubmitting = false;
+let pinRevision = 0;
 
 // =============================================================================
 // Translation Helper (Q8)
@@ -74,11 +76,16 @@ const reqNumbers = document.getElementById('req-numbers');
  * @param {string} digit - The digit to add
  */
 function addDigit(digit) {
-  if (currentPIN.length >= 8) {
+  if (isSubmitting || currentPIN.length >= 8) {
     return;
   }
 
+  if ([...pinDots].some(dot => dot.classList.contains('error'))) {
+    currentPIN = '';
+    pinRevision += 1;
+  }
   currentPIN += digit;
+  pinRevision += 1;
   updatePINDisplay();
   validatePIN();
 }
@@ -87,11 +94,12 @@ function addDigit(digit) {
  * Remove the last digit from the PIN.
  */
 function removeDigit() {
-  if (currentPIN.length === 0) {
+  if (isSubmitting || currentPIN.length === 0) {
     return;
   }
 
   currentPIN = currentPIN.slice(0, -1);
+  pinRevision += 1;
   updatePINDisplay();
   validatePIN();
   clearStatus();
@@ -102,6 +110,7 @@ function removeDigit() {
  */
 function clearPIN() {
   currentPIN = '';
+  pinRevision += 1;
   updatePINDisplay();
   validatePIN();
   clearStatus();
@@ -139,7 +148,7 @@ function validatePIN() {
   // Enable/disable submit button
   const isValid = isValidLength && isValidNumbers;
   if (submitBtn) {
-    submitBtn.disabled = !isValid;
+    submitBtn.disabled = isSubmitting || !isValid;
   }
 
   return isValid;
@@ -149,6 +158,7 @@ function validatePIN() {
  * Show error animation on PIN dots.
  */
 function showPINError() {
+  const revision = pinRevision;
   pinDots.forEach(dot => {
     if (dot.classList.contains('filled')) {
       dot.classList.add('error');
@@ -157,7 +167,9 @@ function showPINError() {
 
   setTimeout(() => {
     pinDots.forEach(dot => dot.classList.remove('error'));
-    clearPIN();
+    if (pinRevision === revision) {
+      clearPIN();
+    }
   }, 500);
 }
 
@@ -169,33 +181,37 @@ function showPINError() {
  * Submit the current step.
  */
 async function submitStep() {
-  if (step === 0) {
-    await verifyCurrentPIN();
+  if (isSubmitting || !validatePIN()) {
     return;
   }
 
-  if (!validatePIN()) {
-    return;
-  }
-
-  if (step === 1) {
-    // Save first PIN and move to confirmation
-    firstPIN = currentPIN;
-    step = 2;
-    updateStepUI();
-    clearPIN();
-  } else if (step === 2) {
-    // Confirm PIN matches
-    if (currentPIN === firstPIN) {
-      await savePIN();
-    } else {
-      showPINError();
-      showStatus(t('setup.pinMismatch', 'PINs do not match. Try again.'), 'error');
-      // Reset to step 1
-      step = 1;
-      firstPIN = '';
+  isSubmitting = true;
+  validatePIN();
+  try {
+    if (step === 0) {
+      await verifyCurrentPIN();
+    } else if (step === 1) {
+      // Save first PIN and move to confirmation
+      firstPIN = currentPIN;
+      step = 2;
       updateStepUI();
+      clearPIN();
+    } else if (step === 2) {
+      // Confirm PIN matches
+      if (currentPIN === firstPIN) {
+        await savePIN();
+      } else {
+        showPINError();
+        showStatus(t('setup.pinMismatch', 'PINs do not match. Try again.'), 'error');
+        // Reset to step 1
+        step = 1;
+        firstPIN = '';
+        updateStepUI();
+      }
     }
+  } finally {
+    isSubmitting = false;
+    validatePIN();
   }
 }
 
@@ -397,6 +413,8 @@ numpadButtons.forEach(btn => {
 
 // Keyboard input
 document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+
   if (e.key >= '0' && e.key <= '9') {
     addDigit(e.key);
   } else if (e.key === 'Backspace') {

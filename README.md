@@ -70,10 +70,10 @@ The `.deb` package is the recommended installation method for Ubuntu, Debian, Li
 
 ```bash
 # Download the latest release
-wget https://github.com/686f6c61/whatsapp-dual/releases/latest/download/whatsapp-dual_1.6.0_amd64.deb
+wget https://github.com/686f6c61/whatsapp-dual/releases/latest/download/whatsapp-dual_1.7.0_amd64.deb
 
 # Install the package
-sudo dpkg -i whatsapp-dual_1.6.0_amd64.deb
+sudo dpkg -i whatsapp-dual_1.7.0_amd64.deb
 
 # If you encounter dependency issues, run:
 sudo apt-get install -f
@@ -85,13 +85,13 @@ AppImage provides a distribution-agnostic format that works on most Linux system
 
 ```bash
 # Download the AppImage
-wget https://github.com/686f6c61/whatsapp-dual/releases/latest/download/WhatsAppDual-1.6.0-x86_64.AppImage
+wget https://github.com/686f6c61/whatsapp-dual/releases/latest/download/WhatsAppDual-1.7.0-x86_64.AppImage
 
 # Make it executable
-chmod +x WhatsAppDual-1.6.0-x86_64.AppImage
+chmod +x WhatsAppDual-1.7.0-x86_64.AppImage
 
 # Run the application
-./WhatsAppDual-1.6.0-x86_64.AppImage
+./WhatsAppDual-1.7.0-x86_64.AppImage
 ```
 
 ### Verifying Downloads
@@ -153,7 +153,7 @@ The settings window allows you to customize WhatsApp Dual's behavior to match yo
 
 ## Security
 
-WhatsApp Dual includes comprehensive security features to protect your WhatsApp sessions from unauthorized access. These features are especially important if you share your computer with others or work in environments where you may need to step away from your desk. The security system uses industry-standard encryption (PBKDF2 with 210,000 iterations) to store your PIN securely in the operating system's keychain.
+WhatsApp Dual includes comprehensive security features to protect your WhatsApp sessions from unauthorized access. These features are especially important if you share your computer with others or work in environments where you may need to step away from your desk. The security system uses PBKDF2-SHA512 with 210,000 iterations to hash your PIN and protects the resulting record with the operating system's keychain when available.
 
 ### PIN Protection
 
@@ -162,7 +162,7 @@ The PIN protection feature requires a 4-8 digit code to access the application. 
 | Feature | Description |
 |---------|-------------|
 | PIN Length | 4-8 digits |
-| Encryption | PBKDF2-SHA512, 210,000 iterations |
+| Hashing | PBKDF2-SHA512, 210,000 iterations |
 | Storage | OS keychain (libsecret) |
 | Setup | Settings → Security → Set up PIN |
 
@@ -198,7 +198,7 @@ To prevent unauthorized access through brute force attacks, WhatsApp Dual implem
 
 ### Paranoia Mode (Session Deletion)
 
-For maximum security in high-risk environments, you can enable automatic session deletion after reaching the maximum failed attempts. When this option is enabled, all WhatsApp sessions will be permanently and securely deleted if someone fails to enter the correct PIN too many times. The deletion uses a secure 3-pass overwrite to ensure data cannot be recovered.
+For maximum security in high-risk environments, you can enable automatic session deletion after reaching the maximum failed attempts. When this option is enabled, the app stops its WhatsApp views and deletes both session partitions. Files are overwritten three times before deletion as best-effort hygiene; SSD wear leveling and journaling or copy-on-write filesystems can retain old blocks, so this is not forensic-grade erasure.
 
 **Warning**: Enabling this feature means you will need to scan QR codes again to reconnect your WhatsApp accounts if the limit is reached. Use this feature only if you prioritize security over convenience.
 
@@ -304,10 +304,16 @@ npm start
 # Use only if Chromium sandboxing cannot initialise locally
 npm run start:unsafe
 
-# Run unit tests (once / watch mode / with coverage)
+# Run unit/integration tests (once / watch mode / with coverage)
 npm test
 npm run test:watch
 npx vitest run --coverage
+
+# Run real Electron E2E tests (headless Linux)
+xvfb-run -a npm run test:e2e
+
+# After building, run the same E2E against an instrumented package copy
+xvfb-run -a npm run test:e2e:packaged
 ```
 
 ### Building Packages

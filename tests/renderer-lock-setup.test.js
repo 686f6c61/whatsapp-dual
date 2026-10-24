@@ -66,6 +66,12 @@ describe('PIN validation requirements', () => {
     pressKey('Escape');
     expect(submitBtn.disabled).toBe(true);
   });
+
+  it('ignores digits typed with keyboard shortcut modifiers', () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '1', ctrlKey: true, bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '2', altKey: true, bubbles: true }));
+    expect(document.querySelectorAll('.pin-dot.filled')).toHaveLength(0);
+  });
 });
 
 describe('two-step confirmation', () => {
@@ -81,7 +87,10 @@ describe('two-step confirmation', () => {
     expect(api.security.setPIN).not.toHaveBeenCalled();
     expect(document.getElementById('status-message').classList.contains('error')).toBe(true);
     expect(document.getElementById('setup-subtitle').dataset.i18n).toBe('setup.enterNew');
-    await new Promise((resolve) => setTimeout(resolve, 550)); // error animation clears the PIN
+    pressKey('5');
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    expect(document.querySelectorAll('.pin-dot.filled')).toHaveLength(1);
+    pressKey('Escape');
   });
 
   it('reports a failed save and returns to step 1', async () => {
@@ -94,6 +103,24 @@ describe('two-step confirmation', () => {
     await flush();
     expect(api.security.setPIN).toHaveBeenCalledWith('1234');
     expect(document.getElementById('status-message').textContent).toContain('Failed to set PIN');
+    expect(document.getElementById('setup-subtitle').dataset.i18n).toBe('setup.enterNew');
+  });
+
+  it('does not save twice while the confirmation request is pending', async () => {
+    let resolveSave;
+    api.security.setPIN.mockClear().mockImplementation(() => new Promise((resolve) => {
+      resolveSave = resolve;
+    }));
+    enterPin('1234');
+    pressKey('Enter');
+    await flush();
+    enterPin('1234');
+    pressKey('Enter');
+    pressKey('Enter');
+
+    expect(api.security.setPIN).toHaveBeenCalledTimes(1);
+    resolveSave({ success: false });
+    await flush();
     expect(document.getElementById('setup-subtitle').dataset.i18n).toBe('setup.enterNew');
   });
 

@@ -46,7 +46,7 @@ const { registerIPCHandlers } = require('./ipc-handlers');
 const Store = resolveStoreConstructor(ElectronStore);
 
 /** @type {Store} Persistent storage for user preferences (singleton) */
-const store = new Store();
+const store = new Store({ configFileMode: 0o600 });
 security.initStore(store);
 
 // Initialize i18n with saved language preference
@@ -119,16 +119,24 @@ function initializeWindow() {
   // Wire unread-badge notifications to the tray (keeps view-manager decoupled)
   viewManager.setOnUnreadChanged(setNotificationState);
 
-  // Block account switching / reloads while the app is locked (lock-bypass fix)
-  viewManager.setLockCheckFn(security.isAppLocked);
+  viewManager.setLockCheckFn(
+    () => security.isAppLocked() || windowManager.getIsShowingLockScreen()
+  );
 
-  // Create WebContentsViews for each WhatsApp account
+  security.secureSessionFiles();
+  const integrity = security.verifySessionIntegrity();
+  if (!integrity.verified && !integrity.firstRun) {
+    security.showIntegrityWarning();
+  }
+
+  viewManager.destroyAllViews();
   viewManager.createWhatsAppViews();
 
   // Set initial view based on default account setting
   viewManager.switchAccount(defaultAccount, mainWindow);
 
   // Create system tray
+  destroyTray();
   createTray(
     mainWindow,
     (id) => viewManager.switchAccount(id, windowManager.getMainWindow()),
@@ -178,7 +186,7 @@ function initializeWindow() {
 /**
  * Initialize security features.
  *
- * Sets up auto-lock, file protection, and integrity checks.
+ * Sets up IPC authorization, session cleanup and auto-lock callbacks.
  */
 function initializeSecurity() {
   // Guard against double-registering IPC handlers (Q12)
@@ -188,19 +196,15 @@ function initializeSecurity() {
     security.registerIPCHandlers(() => ({
       settings: windowManager.getSettingsWindow(),
       lock: windowManager.getLockWindow(),
-      main: windowManager.getMainWindow(),
+      pinSetup: windowManager.getPINSetupWindow(),
+      pinSetupMode: windowManager.getPINSetupMode(),
       views: Object.values(viewManager.getViews())
     }));
   }
 
-  // Secure session files with restrictive permissions
-  security.secureSessionFiles();
-
-  // Verify session integrity on startup
-  const integrity = security.verifySessionIntegrity();
-  if (!integrity.verified && !integrity.firstRun) {
-    security.showIntegrityWarning();
-  }
+  security.setBeforeSessionDelete(() => {
+    viewManager.secureViewsForLock(windowManager.getMainWindow());
+  });
 
   const mainWindow = windowManager.getMainWindow();
 
@@ -210,7 +214,7 @@ function initializeSecurity() {
     () => {
       // onLock callback
       windowManager.showLockScreen({
-        removeAllViews: () => viewManager.removeAllViews(windowManager.getMainWindow())
+        removeAllViews: () => viewManager.secureViewsForLock(windowManager.getMainWindow())
       });
     },
     () => {
@@ -258,21 +262,11 @@ app.whenReady().then(() => {
   initializeWindow();
   initializeSecurity();
 
-  // Show lock screen on startup if PIN is enabled
-  if (security.isPINEnabled()) {
-    windowManager.showLockScreen({
-      removeAllViews: () => viewManager.removeAllViews(windowManager.getMainWindow())
-    });
-  }
+  if (security.isPINEnabled()) security.lockApp();
 });
 
-/**
- * Pre-quit handler.
- * Sets the quitting flag and saves session hashes.
- */
 app.on('before-quit', () => {
   windowManager.setIsQuitting(true);
-  security.saveSessionHashes();
 });
 
 /**
@@ -307,5 +301,12 @@ app.on('activate', () => {
  * Destroys the system tray for clean shutdown.
  */
 app.on('will-quit', () => {
+  if (!security.isAppLocked() && Object.keys(viewManager.getViews()).length > 0) {
+    try {
+      security.saveSessionHashes();
+    } catch (error) {
+      console.error('Unable to save session integrity state:', error);
+    }
+  }
   destroyTray();
 });

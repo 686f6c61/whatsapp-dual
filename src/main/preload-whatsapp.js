@@ -57,7 +57,8 @@ function injectLayoutFix() {
   (document.head || document.documentElement).appendChild(style);
 }
 
-function notifyActivity() {
+function notifyActivity(event) {
+  if (!event?.isTrusted) return;
   const now = Date.now();
   if (now - lastActivitySentAt < ACTIVITY_THROTTLE_MS) {
     return;
@@ -70,8 +71,6 @@ function notifyActivity() {
 for (const eventName of ACTIVITY_EVENTS) {
   window.addEventListener(eventName, notifyActivity, { capture: true, passive: true });
 }
-
-window.addEventListener('load', notifyActivity, { once: true });
 
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', injectLayoutFix, { once: true });
