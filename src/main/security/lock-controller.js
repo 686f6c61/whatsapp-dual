@@ -101,7 +101,11 @@ function resetLockTimer() {
     return;
   }
 
-  const timeout = deps.store.get('security.autoLockTimeout', deps.SECURITY_DEFAULTS.autoLockTimeout) * 60 * 1000;
+  const configured = Number(deps.store.get('security.autoLockTimeout', deps.SECURITY_DEFAULTS.autoLockTimeout));
+  const timeoutMinutes = Number.isInteger(configured) && configured >= 1 && configured <= 30
+    ? configured
+    : deps.SECURITY_DEFAULTS.autoLockTimeout;
+  const timeout = timeoutMinutes * 60 * 1000;
 
   state.lockTimer = setTimeout(() => {
     lockApp();
@@ -165,4 +169,9 @@ module.exports = {
   lockApp,
   unlockApp,
   isAppLocked,
+  resetLockState: () => {
+    clearTimeout(state.lockTimer);
+    state.lockTimer = null;
+    state.isLocked = false;
+  },
 };

@@ -111,3 +111,75 @@ test('PIN survives restart and lock cannot be bypassed during startup or setup',
     fs.rmSync(userData, { recursive: true, force: true });
   }
 });
+
+test('pasting a PIN unlocks the app and the saved theme reaches the lock screen', async () => {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsapp-dual-e2e-'));
+  let app;
+
+  try {
+    app = await launch(userData);
+    const settings = await openSettings(app);
+    await settings.locator('#check-pin-enabled').click();
+    const setup = await waitForURL(app, 'lock-setup.html');
+    await setup.keyboard.type('2468');
+    await setup.keyboard.press('Enter');
+    await expect(setup.locator('.step[data-step="2"]')).toHaveClass(/active/, { timeout: 5000 });
+    await setup.keyboard.type('2468');
+    await setup.keyboard.press('Enter');
+    await expect.poll(() => app.windows().some((window) => window.url().includes('lock-setup.html'))).toBe(false);
+
+    // Pick the light theme explicitly, save and quit.
+    const settingsAgain = await openSettings(app);
+    await settingsAgain.locator('#select-theme').selectOption('light');
+    await settingsAgain.locator('#btn-save').click();
+    await app.close();
+    app = null;
+
+    app = await launch(userData);
+    const lock = await waitForURL(app, 'lock.html');
+    await expect.poll(() => lock.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
+
+    // Paste the PIN and confirm that the app unlocks.
+    const filledAfterPaste = await lock.evaluate(() => {
+      const event = new Event('paste', { bubbles: true, cancelable: true });
+      event.clipboardData = { getData: () => '2468' };
+      document.dispatchEvent(event);
+      return document.querySelectorAll('.pin-dot.filled').length;
+    });
+    expect(filledAfterPaste).toBe(4);
+    await lock.keyboard.press('Enter').catch((error) => {
+      if (!lock.isClosed()) throw error;
+    });
+    await expect.poll(async () => (await mainState(app)).locked).toBe(false);
+    expect(await mainState(app)).toMatchObject({ locked: false, children: 1, views: 2 });
+  } finally {
+    if (app) await app.close();
+    fs.rmSync(userData, { recursive: true, force: true });
+  }
+});
+
+test('manual lock from settings (security:lockNow) locks the app', async () => {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsapp-dual-e2e-'));
+  let app;
+
+  try {
+    app = await launch(userData);
+    const settings = await openSettings(app);
+    await settings.locator('#check-pin-enabled').click();
+    const setup = await waitForURL(app, 'lock-setup.html');
+    await setup.keyboard.type('1357');
+    await setup.keyboard.press('Enter');
+    await expect(setup.locator('.step[data-step="2"]')).toHaveClass(/active/, { timeout: 5000 });
+    await setup.keyboard.type('1357');
+    await setup.keyboard.press('Enter');
+    await expect.poll(() => app.windows().some((window) => window.url().includes('lock-setup.html'))).toBe(false);
+
+    const settingsAgain = await openSettings(app);
+    await settingsAgain.locator('#btn-lock-now').click();
+    await waitForURL(app, 'lock.html');
+    expect(await mainState(app)).toMatchObject({ locked: true, children: 0, views: 0 });
+  } finally {
+    if (app) await app.close();
+    fs.rmSync(userData, { recursive: true, force: true });
+  }
+});

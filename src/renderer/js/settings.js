@@ -135,6 +135,14 @@ function applyThemeFromSetting(theme) {
   }
 }
 
+// Keep the preview in sync when another window saves a theme.
+if (api?.ui?.onThemeChanged) {
+  api.ui.onThemeChanged((theme) => {
+    if (selectTheme) selectTheme.value = theme;
+    applyThemeFromSetting(theme);
+  });
+}
+
 // =============================================================================
 // DOM Elements
 // =============================================================================

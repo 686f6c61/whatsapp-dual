@@ -51,6 +51,7 @@ beforeEach(() => {
   settingsWC.setURL('file:///app/src/renderer/settings.html');
   security.initStore(new Store());
   security.registerIPCHandlers(() => windowsMap);
+  require_('../src/main/security/lock-controller.js').resetLockState();
 });
 
 describe('security IPC role authorization', () => {
@@ -139,5 +140,66 @@ describe('security settings contracts', () => {
     expect(handlers['security:removePIN'](settingsEvent, '1234').success).toBe(true);
     expect(handlers['security:saveSettings'](settingsEvent, { pinEnabled: false })).toBe(true);
     expect(security.isPINEnabled()).toBe(false);
+  });
+});
+
+describe('security:lockNow (unified manual lock handler)', () => {
+  // Every case creates its own fresh windows and re-initializes security,
+  // so the shared fixture above cannot leak senders or lock state between
+  // tests.
+  function freshSetup() {
+    const setupWC_ = { isDestroyed: () => false, getURL: () => 'file:///app/src/renderer/lock-setup.html' };
+    const settingsWC_ = { isDestroyed: () => false, getURL: () => 'file:///app/src/renderer/settings.html' };
+    const lockWC_ = { isDestroyed: () => false, getURL: () => 'file:///app/src/renderer/lock.html' };
+    const viewWC_ = { isDestroyed: () => false, getURL: () => 'https://web.whatsapp.com/' };
+    const map = {
+      settings: { webContents: settingsWC_ },
+      pinSetup: { webContents: setupWC_ },
+      pinSetupMode: 'setup',
+      lock: { webContents: lockWC_ },
+      views: [{ webContents: viewWC_ }],
+    };
+    security.initStore(new Store());
+    security.registerIPCHandlers(() => map);
+    const ev = (wc) => ({ sender: wc });
+    return {
+      setup: ev(setupWC_),
+      settings: ev(settingsWC_),
+      lock: ev(lockWC_),
+      view: ev(viewWC_),
+    };
+  }
+
+  it('locks from settings only when unlocked, authorized and PIN is enabled', () => {
+    const w = freshSetup();
+    expect(handlers['security:setPIN'](w.setup, '1234')).toEqual({ success: true });
+    expect(handlers['security:lockNow'](w.settings)).toBe(true);
+    expect(security.isAppLocked()).toBe(true);
+  });
+
+  it('rejects unauthorized senders', () => {
+    const w = freshSetup();
+    expect(handlers['security:setPIN'](w.setup, '1234')).toEqual({ success: true });
+    expect(handlers['security:lockNow'](w.setup)).toBe(false);
+    expect(handlers['security:lockNow'](w.view)).toBe(false);
+    expect(handlers['security:lockNow'](w.lock)).toBe(false);
+    expect(security.isAppLocked()).toBe(false);
+  });
+
+  it('rejects the lock request while the app is already locked', () => {
+    const w = freshSetup();
+    expect(handlers['security:setPIN'](w.setup, '1234')).toEqual({ success: true });
+    expect(handlers['security:lockNow'](w.settings)).toBe(true);
+    expect(handlers['security:lockNow'](w.settings)).toBe(false);
+  });
+
+  it('locks again after unlocking with the PIN', () => {
+    const w = freshSetup();
+    expect(handlers['security:setPIN'](w.setup, '1234')).toEqual({ success: true });
+    expect(handlers['security:lockNow'](w.settings)).toBe(true);
+    expect(security.isAppLocked()).toBe(true);
+    expect(handlers['security:unlock'](w.lock, '1234').success).toBe(true);
+    expect(security.isAppLocked()).toBe(false);
+    expect(handlers['security:lockNow'](w.settings)).toBe(true);
   });
 });

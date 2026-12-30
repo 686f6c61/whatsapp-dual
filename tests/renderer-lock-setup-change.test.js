@@ -33,6 +33,10 @@ const api = {
   i18n: {
     getTranslations: vi.fn().mockResolvedValue({}),
   },
+  ui: {
+    getPreferences: vi.fn().mockResolvedValue({ theme: 'system' }),
+    onThemeChanged: vi.fn(),
+  },
 };
 
 beforeAll(async () => {
@@ -44,10 +48,12 @@ beforeAll(async () => {
     .replace(/<script[^>]*><\/script>/g, '');
 
   globalThis.translate = require_('../src/renderer/js/i18n-helper.js').translate;
+  globalThis.initTheme = require_('../src/renderer/js/theme-helper.js').initTheme;
   globalThis.electronAPI = api;
 
   await import('../src/renderer/js/lock-setup.js');
   document.dispatchEvent(new Event('DOMContentLoaded'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
   await flush();
 });
 

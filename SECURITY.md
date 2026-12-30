@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 1.7.x   | Yes       |
-| < 1.7   | No        |
+| 1.8.x   | Yes       |
+| < 1.8   | No        |
 
 ## Reporting a vulnerability
 
@@ -54,7 +54,8 @@ WhatsApp Dual implements the following security measures:
 - **CSP**: Content Security Policy enforced on all HTML pages
 - **File permissions**: Session files, the user-data directory and the electron-store `config.json` are restricted to owner-only access (0600/0700), including atomic store rewrites
 - **Session integrity**: Versioned HMAC-SHA-256 records with a random key protected by safeStorage. Ordered relative paths, lengths and contents are authenticated; verification happens before loading views and references are saved during controlled shutdown
-- **Update hardening**: `.deb` downloads verify the manifest SHA512 and declared size, validate the filename against a strict allowlist (no path traversal), enforce a download timeout and size cap, and write the package with 0600 permissions before installation. Releases also publish `SHA256SUMS.txt` as an integrity channel independent of the update manifest
+- **Update hardening**: `.deb` downloads verify the manifest SHA512 and declared size, validate the filename against a strict allowlist (no path traversal), enforce a download timeout and size cap, and write the package with 0600 permissions before installation. The package is additionally checked against the independent `SHA256SUMS.txt` checksum file, whose detached GPG signature is verified with the bundled release public key (`assets/keys/release-signing.asc`) before installing
+- **Release signing**: Releases publish `SHA256SUMS.txt`, `SHA256SUMS.txt.asc` and `release-signing.asc`; the CI workflow refuses to publish if the signing secret is missing
 
 ## Known limitations
 
@@ -62,4 +63,4 @@ WhatsApp Dual implements the following security measures:
 - **PIN fallback without safeStorage**: When the OS keychain is unavailable, PIN data is stored as base64-encoded JSON. This is not encryption -- an attacker with file access could extract the hash. The PIN hash itself is still PBKDF2, so offline brute-force is throttled but feasible for short PINs.
 - **PIN numeric only**: PINs are restricted to 4-8 digits. Against a PBKDF2 hash extracted offline, the keyspace (10^4 to 10^8) is exhaustible.
 - **Integrity fallback without safeStorage**: Session records use unauthenticated SHA-256 when no OS keychain is available. They can detect accidental changes, but an attacker able to modify both sessions and the stored reference can replace them; this mode does not claim authenticity.
-- **Unsigned Linux artifacts**: Auto-update integrity relies on HTTPS to GitHub Releases plus the SHA512 checksum published in `latest-linux.yml`. Linux artifacts (AppImage/deb/snap) carry no cryptographic code signature, so a compromise of the release channel would not be detected by signature verification. Secure deletion of session files is also best-effort on SSDs and journaling filesystems, where overwritten blocks may persist.
+- **Unsigned Linux artifacts**: Linux binaries (AppImage/deb/snap) carry no embedded cryptographic code signature; the integrity chain relies on HTTPS to GitHub Releases, the SHA512 in `latest-linux.yml`, and `SHA256SUMS.txt` signed with the release GPG key. A compromise of the release channel and the signing key would not be detected. Secure deletion of session files is also best-effort on SSDs and journaling filesystems, where overwritten blocks may persist.

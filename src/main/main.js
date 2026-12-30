@@ -96,11 +96,53 @@ registerIPCHandlers({
 // =============================================================================
 
 /**
+ * Normalize the default account read from the store: a hand-edited
+ * config.json must never leave the app starting without a view.
+ *
+ * @param {*} value - Stored value
+ * @returns {string} 'personal' or 'business'
+ */
+function normalizeDefaultAccount(value) {
+  return value === ACCOUNTS.BUSINESS.id ? ACCOUNTS.BUSINESS.id : ACCOUNTS.PERSONAL.id;
+}
+
+/**
+ * Normalize the auto-lock timeout read from the store.
+ *
+ * @param {*} value - Stored value
+ * @returns {number|undefined} Valid minutes, or undefined when invalid
+ */
+function normalizeAutoLockTimeout(value) {
+  return Number.isInteger(value) && value >= 1 && value <= 30 ? value : undefined;
+}
+
+/**
+ * Sanitize stored preferences that are read directly from config.json.
+ * Returns the account to show first; repairs invalid values in place.
+ *
+ * @param {Store} store - electron-store instance
+ * @returns {string} Account id to display on startup
+ */
+function sanitizeStoredPreferences(store) {
+  const defaultAccount = normalizeDefaultAccount(store.get('defaultAccount'));
+  if (store.get('defaultAccount') !== undefined && store.get('defaultAccount') !== defaultAccount) {
+    store.set('defaultAccount', defaultAccount);
+  }
+
+  const storedTimeout = store.get('security.autoLockTimeout');
+  if (storedTimeout !== undefined && normalizeAutoLockTimeout(storedTimeout) === undefined) {
+    store.set('security.autoLockTimeout', 5);
+  }
+
+  return defaultAccount;
+}
+
+/**
  * Creates the main window and initializes all components.
  * Called from app.whenReady and app.on('activate').
  */
 function initializeWindow() {
-  const defaultAccount = store.get('defaultAccount', ACCOUNTS.PERSONAL.id);
+  const defaultAccount = sanitizeStoredPreferences(store);
 
   // Create main window
   const mainWindow = windowManager.createWindow({ store });
@@ -310,3 +352,12 @@ app.on('will-quit', () => {
   }
   destroyTray();
 });
+
+// Pure helpers exported for unit tests (main.js has top-level Electron
+// side effects, so tests exercise these functions directly).
+module.exports = {
+  normalizeDefaultAccount,
+  normalizeAutoLockTimeout,
+  sanitizeStoredPreferences,
+  source: 'main',
+};

@@ -10,5 +10,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   i18n: {
     getTranslations: () => ipcRenderer.invoke('i18n:getTranslations')
+  },
+  ui: {
+    getPreferences: () => ipcRenderer.invoke('ui:getPreferences'),
+    onThemeChanged: (callback) => {
+      ipcRenderer.removeAllListeners('settings:themeChanged');
+      ipcRenderer.on('settings:themeChanged', (_event, theme) => callback(theme));
+    }
   }
 });

@@ -145,6 +145,144 @@ function buildManifestUrl(repo) {
 }
 
 /**
+ * Build the URL of the independent checksum channel (SHA256SUMS.txt).
+ *
+ * @param {string} repo - "owner/name"
+ * @returns {string} SHA256SUMS.txt URL
+ */
+function buildChecksumsUrl(repo) {
+  return `https://github.com/${repo}/releases/latest/download/SHA256SUMS.txt`;
+}
+
+/**
+ * Build the URL of the detached GPG signature of the checksum file.
+ *
+ * @param {string} repo - "owner/name"
+ * @returns {string} SHA256SUMS.txt.asc URL
+ */
+function buildChecksumsSignatureUrl(repo) {
+  return `https://github.com/${repo}/releases/latest/download/SHA256SUMS.txt.asc`;
+}
+
+/**
+ * Parse a SHA256SUMS.txt (standard `sha256sum` output) into a map of
+ * filename -> lowercase hex digest.
+ *
+ * @param {string} text - Raw checksum file
+ * @returns {Map<string, string>}
+ */
+function parseSha256Sums(text) {
+  const sums = new Map();
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = line.match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+    if (!match) continue;
+    const filename = match[2].trim().replace(/^\.\//, '');
+    if (!filename || filename.includes('/') || filename.includes('\\')) continue;
+    sums.set(filename, match[1].toLowerCase());
+  }
+  return sums;
+}
+
+/**
+ * Compute the hex SHA-256 of a buffer.
+ *
+ * @param {Buffer} buffer - Data
+ * @returns {string} Lowercase hex SHA-256
+ */
+function sha256Hex(buffer) {
+  return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
+/**
+ * Verify a downloaded buffer against the independent SHA256SUMS.txt entry.
+ *
+ * The checksum file is fetched from the same GitHub release as the update
+ * manifest; this check is an independent channel only in the sense that it
+ * is not derived from `latest-linux.yml`. When the caller also verifies the
+ * GPG signature of SHA256SUMS.txt (`verifyChecksumSignature`), the chain
+ * becomes anchored in the release signing key.
+ *
+ * @param {Buffer} buffer - Downloaded package bytes
+ * @param {string} filename - Asset filename (basename)
+ * @param {string} checksumsText - Raw SHA256SUMS.txt content
+ * @returns {{ok: boolean, expected: string|null, actual: string}}
+ */
+function verifyWithSha256Sums(buffer, filename, checksumsText) {
+  const sums = parseSha256Sums(checksumsText);
+  const expected = sums.get(path.basename(filename)) || null;
+  const actual = sha256Hex(buffer);
+  return {
+    ok: expected !== null && expected === actual,
+    expected,
+    actual,
+  };
+}
+
+/**
+ * Verify the GPG signature of the SHA256SUMS.txt file.
+ *
+ * Runs `gpg --verify` on the downloaded signature against the checksum
+ * file using an isolated, empty keyring (no user keys are trusted). The
+ * keyring must contain exactly the release signing key; it is created in a
+ * temporary directory that is removed afterwards.
+ *
+ * @param {object} opts
+ * @param {string} opts.checksumsText - SHA256SUMS.txt content
+ * @param {string} opts.signatureText - ASCII-armored detached signature
+ * @param {string} opts.publicKeyPath - Path to the bundled release public key
+ * @param {string} [opts.gpgHome] - Existing isolated keyring dir (tests)
+ * @param {Function} [opts.spawnSync] - child_process.spawnSync override (tests)
+ * @param {Function} [opts.fsImpl] - fs module override (tests)
+ * @returns {{ok: boolean, reason?: string}}
+ */
+function verifyChecksumSignature({ checksumsText, signatureText, publicKeyPath, gpgHome, spawnSync, fsImpl }) {
+  const fsModule = fsImpl || fs;
+  const run = spawnSync || require('node:child_process').spawnSync;
+  if (typeof checksumsText !== 'string' || !checksumsText) {
+    return { ok: false, reason: 'Missing checksum file' };
+  }
+  if (typeof signatureText !== 'string' || !signatureText) {
+    return { ok: false, reason: 'Missing signature file' };
+  }
+  if (!publicKeyPath || !fsModule.existsSync(publicKeyPath)) {
+    return { ok: false, reason: 'Release public key not found' };
+  }
+
+  const tempRoot = gpgHome || fsModule.mkdtempSync(path.join(require('node:os').tmpdir(), 'whatsapp-dual-gpg-'));
+  const ownTemp = !gpgHome;
+  const checksumsPath = path.join(tempRoot, 'SHA256SUMS.txt');
+  const signaturePath = path.join(tempRoot, 'SHA256SUMS.txt.asc');
+
+  try {
+    fsModule.writeFileSync(checksumsPath, checksumsText, { mode: 0o600 });
+    fsModule.writeFileSync(signaturePath, signatureText, { mode: 0o600 });
+
+    const baseArgs = ['--homedir', tempRoot, '--batch', '--no-tty', '--status-fd', '1'];
+    const imported = run('gpg', [...baseArgs, '--import', publicKeyPath], { encoding: 'utf8' });
+    if (imported.error || imported.status !== 0) {
+      return { ok: false, reason: imported.error ? imported.error.message : 'Could not import release key' };
+    }
+
+    const verified = run('gpg', [...baseArgs, '--verify', signaturePath, checksumsPath], { encoding: 'utf8' });
+    const status = `${verified.stdout || ''}`;
+    const valid = !verified.error && verified.status === 0 && status.includes('[GNUPG:] VALIDSIG');
+    return valid ? { ok: true } : { ok: false, reason: 'Signature verification failed' };
+  } catch (error) {
+    return { ok: false, reason: error.message };
+  } finally {
+    if (ownTemp) {
+      try {
+        fsModule.rmSync(tempRoot, { recursive: true, force: true });
+      } catch {
+        // Best effort cleanup
+      }
+    }
+  }
+}
+
+/**
  * Compute the base64-encoded SHA512 of a buffer.
  *
  * @param {Buffer} buffer - Data
@@ -330,6 +468,12 @@ module.exports = {
   isNewerVersion,
   buildDebDownloadUrl,
   buildManifestUrl,
+  buildChecksumsUrl,
+  buildChecksumsSignatureUrl,
+  parseSha256Sums,
+  sha256Hex,
+  verifyWithSha256Sums,
+  verifyChecksumSignature,
   sha512Base64,
   verifyChecksum,
   checkForNewerDeb,

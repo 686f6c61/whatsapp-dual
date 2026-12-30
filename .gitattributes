@@ -1,0 +1,26 @@
+# Normalize line endings and treat source files as text, not binary.
+* text=auto eol=lf
+
+# Explicitly force text for JS/JSON/Markdown so non-ASCII content never
+# triggers binary diffs in git.
+*.js    text
+*.mjs   text
+*.cjs   text
+*.json  text
+*.md    text
+*.yml   text
+*.yaml  text
+*.css   text
+*.html  text
+*.sh    text
+*.txt   text
+
+# Binary assets
+*.png        binary
+*.jpg        binary
+*.jpeg       binary
+*.gif        binary
+*.ico        binary
+*.deb        binary
+*.AppImage   binary
+*.snap       binary

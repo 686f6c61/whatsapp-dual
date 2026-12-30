@@ -91,6 +91,25 @@ function addDigit(digit) {
 }
 
 /**
+ * Append a pasted numeric string (digits only, up to 8 total).
+ *
+ * @param {string} text - Raw pasted content
+ */
+function addPastedDigits(text) {
+  if (isLocked || isSubmitting) return;
+  const digits = String(text || '').replace(/\D/g, '');
+  if (!digits) return;
+
+  if ([...pinDots].some(dot => dot.classList.contains('error'))) {
+    currentPIN = '';
+    pinRevision += 1;
+  }
+  currentPIN = (currentPIN + digits).slice(0, 8);
+  pinRevision += 1;
+  updatePINDisplay();
+}
+
+/**
  * Remove the last digit from the PIN.
  */
 function removeDigit() {
@@ -404,6 +423,23 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// Paste support (mouse + Ctrl+V): typing into the numeric input is not
+// required, but a pasted PIN should still be accepted.
+document.addEventListener('paste', (e) => {
+  const text = e.clipboardData?.getData?.('text') ?? '';
+  if (!text) return;
+  e.preventDefault();
+  addPastedDigits(text);
+});
+
+if (pinInput) {
+  pinInput.addEventListener('input', () => {
+    const text = pinInput.value;
+    pinInput.value = '';
+    addPastedDigits(text);
+  });
+}
+
 // Forgot PIN button
 if (forgotPinBtn) {
   forgotPinBtn.addEventListener('click', showResetModal);
@@ -437,6 +473,11 @@ if (resetModal) {
 async function init() {
   // Focus for keyboard input
   document.body.focus();
+
+  // Apply the saved theme (overrides the OS preference when set in Settings)
+  if (typeof globalThis.initTheme === 'function') {
+    await globalThis.initTheme(globalThis.electronAPI);
+  }
 
   // Q8 — Load translations
   try {

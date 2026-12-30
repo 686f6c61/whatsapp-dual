@@ -27,7 +27,7 @@
 const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { autoUpdater } = require('electron-updater');
 const { app, dialog, shell, Notification } = require('electron');
 const i18n = require('../shared/i18n');
@@ -37,6 +37,7 @@ const { GITHUB_REPO } = require('../shared/constants');
 const debUpdater = require('./deb-updater');
 
 const APP_ICON_PATH = path.join(__dirname, '../../assets/icons/icon.png');
+const RELEASE_PUBLIC_KEY_PATH = path.join(__dirname, '../../assets/keys/release-signing.asc');
 
 // =============================================================================
 // Module State
@@ -383,6 +384,39 @@ async function downloadAndInstallDeb(mainWindow, update) {
     return;
   }
 
+  // Second, independent channel: SHA256SUMS.txt published with the release.
+  // It is not derived from latest-linux.yml, and when the release publishes
+  // its GPG signature the chain is anchored in the release signing key.
+  try {
+    const checksumsText = await debUpdater.fetchManifestText(
+      debUpdater.buildChecksumsUrl(GITHUB_REPO)
+    );
+    if (!debUpdater.verifyWithSha256Sums(buffer, update.deb.url, checksumsText).ok) {
+      throw new Error('SHA256SUMS.txt does not list a matching digest for ' + update.deb.url);
+    }
+    const signatureText = await debUpdater.fetchManifestText(
+      debUpdater.buildChecksumsSignatureUrl(GITHUB_REPO)
+    );
+    const signature = debUpdater.verifyChecksumSignature({
+      checksumsText,
+      signatureText,
+      publicKeyPath: RELEASE_PUBLIC_KEY_PATH,
+      spawnSync: spawnSync
+    });
+    if (!signature.ok) {
+      throw new Error(`Release signature check failed: ${signature.reason || 'unknown error'}`);
+    }
+  } catch (err) {
+    logger.debug('independent checksum verification failed:', err.message);
+    dialog.showMessageBox(mainWindow, {
+      type: 'error',
+      title: i18n.t('updates.title', 'Updates'),
+      message: i18n.t('updates.checksumFailed', 'The downloaded update failed its integrity check and was not installed.'),
+      detail: err.message
+    });
+    return;
+  }
+
   let debPath;
   try {
     debPath = debUpdater.debTempPath(app.getPath('temp') || os.tmpdir(), update.deb.url);
@@ -573,7 +607,14 @@ function downloadUpdate() {
   }
   const action = chooseDownloadAction(getUpdateStrategy());
   if (action === 'deb-install') {
-    downloadAndInstallDeb(null, state.updateInfo);
+    // .deb updates normally carry their asset from checkForDebUpdate; if the
+    // state came from electron-updater (no deb asset) ask the user to confirm
+    // so the manifest is re-fetched instead of crashing on missing data.
+    if (state.updateInfo?.deb) {
+      downloadAndInstallDeb(null, state.updateInfo);
+    } else {
+      confirmAndInstallDeb(null, state.updateInfo);
+    }
   } else if (action === 'appimage-download') {
     autoUpdater.downloadUpdate();
   }

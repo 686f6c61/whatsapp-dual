@@ -17,7 +17,7 @@
 
 const { ipcMain } = require('electron');
 
-const { isAuthorizedSender } = require('./sender-validation');
+const { validateSender: validateIpcSender } = require('./sender-validation');
 const { isWhatsAppURL } = require('./view-manager');
 const pinManager = require('./security/pin-manager');
 const lockController = require('./security/lock-controller');
@@ -142,29 +142,11 @@ function updateSecuritySettings(settings) {
  * @param {Function} getWindows - Returns settings, lock, pinSetup, setup mode and remote views
  */
 function registerIPCHandlers(getWindows) {
-  const localPages = {
-    settings: '/renderer/settings.html',
-    lock: '/renderer/lock.html',
-    pinSetup: '/renderer/lock-setup.html',
-  };
-
   function validateSender(event, roles, { requireUnlocked = false } = {}) {
-    const windows = getWindows();
-    const allowed = {};
-    for (const role of roles) allowed[role] = windows[role];
-    if (!isAuthorizedSender(event, allowed)) return false;
-    if (requireUnlocked && lockController.isAppLocked()) return false;
-
-    const url = event.sender.getURL();
-    return roles.some((role) => {
-      if (role === 'views') return isWhatsAppURL(url);
-      if (role === 'main') return url === '';
-      try {
-        const parsed = new URL(url);
-        return parsed.protocol === 'file:' && parsed.pathname.endsWith(localPages[role]);
-      } catch {
-        return false;
-      }
+    return validateIpcSender(event, roles, getWindows(), {
+      isWhatsAppUrl: isWhatsAppURL,
+      isLocked: () => lockController.isAppLocked(),
+      requireUnlocked,
     });
   }
 
@@ -215,8 +197,9 @@ function registerIPCHandlers(getWindows) {
     if (!validPIN(pin)) return { success: false, message: 'Invalid input' };
     return lockController.unlockApp(pin);
   });
-  ipcMain.handle('security:lock', (event) => {
+  ipcMain.handle('security:lockNow', (event) => {
     if (!validateSender(event, ['settings'], { requireUnlocked: true })) return false;
+    if (!pinManager.isPINEnabled()) return false;
     lockController.lockApp();
     return true;
   });

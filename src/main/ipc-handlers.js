@@ -22,7 +22,7 @@ const { ipcMain, app } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const i18n = require('../shared/i18n');
-const { isAuthorizedSender } = require('./sender-validation');
+const { validateSender: validateIpcSender } = require('./sender-validation');
 
 // =============================================================================
 // Settings Validation Helper
@@ -52,11 +52,16 @@ function validateAndPersistSettings(settings, store) {
     theme:           (v) => typeof v === 'string' && validThemes.has(v),
   };
 
+  const updates = {};
   for (const [key, validate] of Object.entries(validators)) {
     if (settings[key] !== undefined) {
       if (!validate(settings[key])) return false;
-      store.set(key, settings[key]);
+      updates[key] = settings[key];
     }
+  }
+
+  for (const [key, value] of Object.entries(updates)) {
+    store.set(key, value);
   }
 
   return true;
@@ -95,25 +100,9 @@ function registerIPCHandlers({ store, windowManager, viewManager, security, rebu
       pinSetup: windowManager.getPINSetupWindow(),
       main: windowManager.getMainWindow(),
     };
-
-    const allowed = {};
-    for (const name of allowedWindowNames) {
-      allowed[name] = windows[name];
-    }
-
-    if (!isAuthorizedSender(event, allowed)) return false;
-    const pages = {
-      settings: '/renderer/settings.html',
-      lock: '/renderer/lock.html',
-      pinSetup: '/renderer/lock-setup.html',
-    };
-    try {
-      const url = new URL(event.sender.getURL());
-      return url.protocol === 'file:'
-        && allowedWindowNames.some((name) => url.pathname.endsWith(pages[name]));
-    } catch {
-      return false;
-    }
+    return validateIpcSender(event, allowedWindowNames, windows, {
+      isLocked: () => security.isAppLocked(),
+    });
   }
 
   // ===========================================================================
@@ -146,11 +135,20 @@ function registerIPCHandlers({ store, windowManager, viewManager, security, rebu
     };
   });
 
+  /** Return the theme + language to the lock screen for rendering */
+  ipcMain.handle('ui:getPreferences', (event) => {
+    if (!validateWindowSender(event, ['lock', 'pinSetup', 'settings'])) return null;
+    return {
+      theme: store.get('theme', 'system'),
+    };
+  });
+
   /** Save settings from the settings window */
   ipcMain.handle('settings:save', (event, settings) => {
     if (!validateWindowSender(event, ['settings'])) return false;
     if (typeof settings !== 'object' || settings === null) return false;
 
+    const previousTheme = store.get('theme', 'system');
     if (!validateAndPersistSettings(settings, store)) return false;
 
     // Apply language change
@@ -159,11 +157,29 @@ function registerIPCHandlers({ store, windowManager, viewManager, security, rebu
       rebuildMenus();
     }
 
-    // Apply auto-start settings
-    if (settings.startWithSystem !== undefined) {
+    // The theme is also read by the lock screen on next load, so a change
+    // must reach the renderers straight away instead of waiting for a reload.
+    const nextTheme = store.get('theme', 'system');
+    if (nextTheme !== previousTheme) {
+      const windows = {
+        settings: windowManager.getSettingsWindow(),
+        lock: windowManager.getLockWindow(),
+        main: windowManager.getMainWindow(),
+      };
+      for (const win of Object.values(windows)) {
+        if (win && !win.isDestroyed() && win.webContents) {
+          win.webContents.send('settings:themeChanged', nextTheme);
+        }
+      }
+    }
+
+    // Apply auto-start settings. "Start minimized" only means anything
+    // together with "Start with system", so openAsHidden follows openAtLogin.
+    if (settings.startWithSystem !== undefined || settings.startMinimized !== undefined) {
+      const openAtLogin = store.get('startWithSystem', false);
       app.setLoginItemSettings({
-        openAtLogin: settings.startWithSystem,
-        openAsHidden: settings.startMinimized || false
+        openAtLogin,
+        openAsHidden: openAtLogin && (store.get('startMinimized', false) || false)
       });
     }
 
@@ -234,14 +250,6 @@ function registerIPCHandlers({ store, windowManager, viewManager, security, rebu
     if (security.isAppLocked() || !windowManager.getPINSetupMode()
       || !validateWindowSender(event, ['pinSetup'])) return;
     windowManager.closePINSetupScreen();
-  });
-
-  /** Handle manual lock request from settings or menu */
-  ipcMain.on('security:lockNow', (event) => {
-    if (!validateWindowSender(event, ['settings'])) return;
-    if (security.isPINEnabled()) {
-      security.lockApp();
-    }
   });
 
   /** Handle opening PIN setup from settings */

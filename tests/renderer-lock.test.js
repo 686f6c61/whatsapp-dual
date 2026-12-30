@@ -35,6 +35,10 @@ const api = {
   i18n: {
     getTranslations: vi.fn().mockResolvedValue({ lock: { cancel: 'Cancelar' } }),
   },
+  ui: {
+    getPreferences: vi.fn().mockResolvedValue({ theme: 'dark' }),
+    onThemeChanged: vi.fn(),
+  },
 };
 
 beforeAll(async () => {
@@ -44,6 +48,7 @@ beforeAll(async () => {
     .replace(/<script[^>]*><\/script>/g, '');
 
   globalThis.translate = require_('../src/renderer/js/i18n-helper.js').translate;
+  globalThis.initTheme = require_('../src/renderer/js/theme-helper.js').initTheme;
   globalThis.electronAPI = api;
 
   await import('../src/renderer/js/lock.js');
@@ -52,6 +57,11 @@ beforeAll(async () => {
 });
 
 describe('initialization', () => {
+  it('applies the theme saved in settings to the document root', () => {
+    expect(api.ui.getPreferences).toHaveBeenCalled();
+    expect(document.documentElement.dataset.theme).toBe('dark');
+  });
+
   it('loads translations and applies them to data-i18n elements', () => {
     expect(api.i18n.getTranslations).toHaveBeenCalled();
     const cancelEl = document.querySelector('[data-i18n="lock.cancel"]');
@@ -64,6 +74,34 @@ describe('initialization', () => {
 });
 
 describe('PIN entry', () => {
+  it('accepts a pasted PIN through the paste event', async () => {
+    api.security.unlock.mockClear().mockResolvedValue({ success: true });
+    const event = new window.Event('paste', { bubbles: true, cancelable: true });
+    event.clipboardData = { getData: () => '1234' };
+    document.dispatchEvent(event);
+    expect(document.querySelectorAll('.pin-dot.filled')).toHaveLength(4);
+    pressKey('Enter');
+    await flush();
+    expect(api.security.unlock).toHaveBeenCalledWith('1234');
+    pressKey('Escape');
+  });
+
+  it('filters non-digit characters and clamps pasted PINs to 8 digits', () => {
+    const event = new window.Event('paste', { bubbles: true, cancelable: true });
+    event.clipboardData = { getData: () => '12-ab-34-56-78-90' };
+    document.dispatchEvent(event);
+    expect(document.querySelectorAll('.pin-dot.filled')).toHaveLength(8);
+    pressKey('Escape');
+    expect(document.querySelectorAll('.pin-dot.filled')).toHaveLength(0);
+  });
+
+  it('ignores pasted text without digits', () => {
+    const event = new window.Event('paste', { bubbles: true, cancelable: true });
+    event.clipboardData = { getData: () => 'abc' };
+    document.dispatchEvent(event);
+    expect(document.querySelectorAll('.pin-dot.filled')).toHaveLength(0);
+  });
+
   it('fills one dot per digit entered through the numpad', () => {
     clickDigit('1');
     clickDigit('2');

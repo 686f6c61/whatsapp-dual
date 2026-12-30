@@ -118,3 +118,82 @@ describe('window-manager local navigation guards', () => {
     expect(malformedEvent.preventDefault).toHaveBeenCalledOnce();
   });
 });
+
+describe('main window lifecycle', () => {
+  it('creates the main window with startMinimized applied', () => {
+    const store = { get: vi.fn((key, fallback) => (key === 'startMinimized' ? true : fallback)) };
+    const win = windowManager.createWindow({ store });
+    expect(electron.BrowserWindow).toHaveBeenCalledWith(expect.objectContaining({
+      show: false,
+      webPreferences: expect.objectContaining({
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+      }),
+    }));
+    expect(win).toBe(windowManager.getMainWindow());
+  });
+
+  it('clears the main window reference when it is closed', () => {
+    const store = { get: vi.fn((_key, fallback) => fallback) };
+    const win = windowManager.createWindow({ store });
+    win.close();
+    expect(windowManager.getMainWindow()).toBeNull();
+  });
+
+  it('keeps a single settings window and focuses it on repeat opens', () => {
+    const store = { get: vi.fn((_key, fallback) => fallback) };
+    windowManager.createWindow({ store });
+    windowManager.createSettingsWindow();
+    const settings = windowManager.getSettingsWindow();
+    windowManager.createSettingsWindow();
+    expect(windowManager.getSettingsWindow()).toBe(settings);
+    expect(settings.focus).toHaveBeenCalled();
+    expect(createdWindows).toHaveLength(2);
+  });
+
+  it('refuses to open settings or PIN setup while the lock screen is shown', () => {
+    const store = { get: vi.fn((_key, fallback) => fallback) };
+    windowManager.createWindow({ store });
+    windowManager.showLockScreen({ removeAllViews: vi.fn() });
+    windowManager.createSettingsWindow();
+    windowManager.showPINSetupScreen('setup');
+    expect(windowManager.getSettingsWindow()).toBeNull();
+    expect(windowManager.getPINSetupWindow()).toBeNull();
+  });
+
+  it('reopens an existing PIN setup window and normalizes the mode', () => {
+    windowManager.showPINSetupScreen('change');
+    const first = windowManager.getPINSetupWindow();
+    expect(windowManager.getPINSetupMode()).toBe('change');
+    windowManager.showPINSetupScreen('setup');
+    expect(windowManager.getPINSetupWindow()).toBe(first);
+    expect(first.focus).toHaveBeenCalled();
+  });
+
+  it('closes the lock screen and restores the main window on hide', () => {
+    const store = { get: vi.fn((_key, fallback) => fallback) };
+    const win = windowManager.createWindow({ store });
+    win.show = vi.fn();
+    windowManager.showLockScreen({ removeAllViews: vi.fn() });
+    const lock = windowManager.getLockWindow();
+    const restoreCurrentView = vi.fn();
+
+    windowManager.hideLockScreen({ restoreCurrentView });
+
+    expect(lock.close).toHaveBeenCalled();
+    expect(windowManager.getLockWindow()).toBeNull();
+    expect(windowManager.getIsShowingLockScreen()).toBe(false);
+    expect(win.show).toHaveBeenCalled();
+    expect(win.focus).toHaveBeenCalled();
+    expect(restoreCurrentView).toHaveBeenCalledOnce();
+  });
+
+  it('marks the app as quitting through quitApp', () => {
+    const app = { quit: vi.fn() };
+    expect(windowManager.getIsQuitting()).toBe(false);
+    windowManager.quitApp(app);
+    expect(windowManager.getIsQuitting()).toBe(true);
+    expect(app.quit).toHaveBeenCalledOnce();
+  });
+});

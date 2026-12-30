@@ -17,6 +17,12 @@ const electronMock = {
     getName: () => 'whatsapp-dual',
     relaunch: () => {},
     exit: () => {},
+    requestSingleInstanceLock: () => true,
+    isPackaged: false,
+    setLoginItemSettings: () => {},
+    on: () => {},
+    whenReady: () => new Promise(() => {}),
+    quit: () => {},
   },
   dialog: {
     showMessageBox: () => Promise.resolve({ response: 0 }),
@@ -103,6 +109,9 @@ builtinModule._resolveFilename = function(request, parent, isMain, options) {
   if (request === 'electron-store') {
     return '__electron_store_mock__';
   }
+  if (request === 'electron-updater') {
+    return '__electron_updater_mock__';
+  }
   return origResolveFilename.call(this, request, parent, isMain, options);
 };
 
@@ -119,4 +128,22 @@ cache['__electron_store_mock__'] = {
   filename: '__electron_store_mock__',
   loaded: true,
   exports: MockStore,
+};
+
+// Mock electron-updater with a controllable EventEmitter-based autoUpdater.
+// Kept on globalThis so vi.resetModules() cannot leave a stale instance.
+const { EventEmitter } = await import('events');
+const autoUpdaterMock = new EventEmitter();
+autoUpdaterMock.autoDownload = false;
+autoUpdaterMock.autoInstallOnAppQuit = true;
+autoUpdaterMock.checkForUpdates = async () => ({});
+autoUpdaterMock.downloadUpdate = async () => {};
+autoUpdaterMock.quitAndInstall = () => {};
+electronMock.__autoUpdater = autoUpdaterMock;
+globalThis.__autoUpdater = autoUpdaterMock;
+cache['__electron_updater_mock__'] = {
+  id: '__electron_updater_mock__',
+  filename: '__electron_updater_mock__',
+  loaded: true,
+  exports: { autoUpdater: autoUpdaterMock },
 };

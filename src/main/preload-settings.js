@@ -35,7 +35,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     saveSettings: (settings) => ipcRenderer.invoke('security:saveSettings', settings),
     removePIN: (pin) => ipcRenderer.invoke('security:removePIN', pin),
     setupPIN: (mode = 'setup') => ipcRenderer.send('security:setupPIN', mode),
-    lockNow: () => ipcRenderer.send('security:lockNow'),
+    lockNow: () => ipcRenderer.invoke('security:lockNow'),
     onPINSetupComplete: (callback) => {
       // Remove any previous listener to prevent accumulation
       ipcRenderer.removeAllListeners('security:pinSetupDone');
@@ -46,5 +46,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Window operations
   window: {
     close: () => ipcRenderer.send('close-settings')
+  },
+
+  // Live preference updates (e.g. theme changed while the lock screen is up)
+  ui: {
+    onThemeChanged: (callback) => {
+      ipcRenderer.removeAllListeners('settings:themeChanged');
+      ipcRenderer.on('settings:themeChanged', (_event, theme) => callback(theme));
+    }
   }
 });

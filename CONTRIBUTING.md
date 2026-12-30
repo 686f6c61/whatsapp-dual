@@ -61,10 +61,13 @@ The following npm scripts are available for development:
 | `npm run start:unsafe` | Start the app with Chromium sandbox disabled (compatibility fallback) |
 | `npm run dev:unsafe` | Start the app with logging and Chromium sandbox disabled |
 | `npm test` | Run unit and integration tests |
+| `npm run test:watch` | Run unit tests in watch mode |
 | `npm run test:e2e` | Run real Electron E2E tests (use `xvfb-run -a` on headless Linux) |
 | `npm run test:e2e:packaged` | Build an instrumented copy and run E2E against the packaged app |
-| `npm run build:linux` | Build packages for Linux (.deb, .AppImage, .snap) |
+| `npm run build:linux` | Build all Linux targets configured in `build/electron-builder.yml` |
 | `npm run build:deb` | Build only the .deb package |
+| `npm run build:appimage` | Build only the AppImage package |
+| `npm run build:snap` | Build only the .snap package |
 
 ## Project Structure
 
@@ -90,6 +93,7 @@ whatsapp-dual/
 │   │   ├── store-loader.js     # electron-store constructor resolution
 │   │   ├── preload-settings.js # Settings window preload
 │   │   ├── preload-lock.js     # Lock screen preload
+│   │   ├── preload-pin-setup.js # PIN setup window preload
 │   │   └── preload-whatsapp.js # Activity bridge for WhatsApp views
 │   │
 │   ├── renderer/               # User interface (renderer process)
@@ -98,6 +102,7 @@ whatsapp-dual/
 │   │   ├── lock-setup.html     # PIN setup screen
 │   │   ├── js/
 │   │   │   ├── i18n-helper.js  # Shared translation lookup (t() helper)
+│   │   │   ├── theme-helper.js # Shared lock/PIN-setup theme applier
 │   │   │   ├── settings.js     # Settings window logic
 │   │   │   ├── lock.js         # Lock screen logic
 │   │   │   └── lock-setup.js   # PIN setup logic
@@ -106,10 +111,12 @@ whatsapp-dual/
 │   │       └── lock.css        # Lock and PIN setup styles
 │   │
 │   └── shared/                 # Shared between main and renderer
-│       ├── constants.js        # Application constants
-│       └── i18n.js             # Main process i18n
-│
-├── tests/                      # Unit tests (Vitest)
+│       ├── constants.js    # Application constants
+│       ├── i18n.js         # Internationalization (main process)
+│       └── logger.js       # Conditional debug logger
+├── docs/
+│   └── adr/                # Architecture decision records (0001-0004)
+├── tests/                  # Unit tests (Vitest)
 │   ├── setup.js                # Test setup (Electron mocks)
 │   ├── security.test.js        # Security module tests
 │   ├── security-ipc.test.js    # IPC sender validation tests
@@ -118,16 +125,25 @@ whatsapp-dual/
 │   ├── session-protection.test.js # Secure delete and integrity tests
 │   ├── store-loader.test.js    # electron-store export shape tests
 │   ├── ipc-handlers.test.js    # i18n path traversal regression tests
+│   ├── deb-updater.test.js     # .deb manifest, checksum and install tests
+│   ├── updater-strategy.test.js # Update strategy selection tests
+│   ├── preload-whatsapp.test.js # Remote-view preload activity bridge tests
+│   ├── renderer-*.test.js      # Renderer flows (lock, setup, settings)
 │   ├── i18n-helper.test.js     # Renderer translation helper tests
 │   ├── menu.test.js            # Menu dependency injection tests
-│   └── view-manager.test.js    # Permission allowlist tests
+│   ├── logger.test.js          # Debug logger gating tests
+│   ├── sender-validation.test.js # Sender allowlist tests
+│   ├── window-manager.test.js  # Window lifecycle tests
+│   ├── view-manager.test.js    # Permission allowlist tests
+│   └── e2e/                    # Real Electron Playwright tests
 │
 ├── locales/                    # Translation files
 │   ├── en.json                 # English translations
 │   └── es.json                 # Spanish translations
 │
 ├── assets/
-│   └── icons/                  # Application icons
+│   ├── icons/                  # Application icons
+│   └── keys/                   # Release signing public key (GPG)
 │
 ├── build/
 │   └── electron-builder.yml    # Build configuration
@@ -148,6 +164,20 @@ whatsapp-dual/
 | `src/main/security.js` | Security facade: re-exports PIN, lock, and session sub-modules |
 | `src/shared/constants.js` | Session partitions, window config |
 | `build/electron-builder.yml` | Package building and publishing config |
+
+#### Module responsibilities
+
+The PIN hash record is encrypted with the OS keychain (libsecret on Linux) when one is available. On systems without a keychain the record falls back to base64-encoded JSON, which is not encryption; `SECURITY.md` documents this limitation and its impact on short numeric PINs.
+
+- `src/main/ipc-handlers.js`: registers the general IPC handlers: settings persistence (`settings:*`), i18n lookup (`i18n:*`, with the path-traversal allowlist), lock-screen preferences (`ui:getPreferences`) and PIN setup flow events (`security:pinSetupComplete`, `security:skipPINSetup`, `security:setupPIN`). Manual locking lives in `security.js` as a single `security:lockNow` handler; the settings preload invokes it.
+- `src/main/sender-validation.js`: single place that decides whether an IPC event comes from a still-alive authorized window or view **and** whether its current document matches the allowed role (`validateSender(event, roles, windowsMap, options)`). Both `ipc-handlers.js` and `security.js` use it.
+- `src/main/window-manager.js`: creates and tracks every `BrowserWindow` (main, settings modal, lock screen, PIN setup) and applies the shared `protectLocalWindow` navigation guards.
+- `src/main/view-manager.js`: owns the two `WebContentsView`s backed by isolated persistent partitions, external-link handling, permission allowlist (`notifications` only), downloads and unread detection.
+- `src/main/updater.js` and `src/main/deb-updater.js`: choose the update strategy (`none` for source builds, `appimage` via electron-updater, `deb` via the assisted download-and-install flow) and implement manifest parsing, SHA512 verification, the independent `SHA256SUMS.txt` check with GPG signature validation, download bounds and the `pkexec apt-get` invocation.
+- `src/main/security/pin-manager.js`: PBKDF2-SHA512 PIN hashing (210,000 iterations), versioned storage records with safeStorage or base64 fallback, failed-attempt counters and lockout/paranoia-mode handlers.
+- `src/main/security/lock-controller.js`: inactivity timer, power-monitor events (suspend / lock-screen) and the lock/unlock state machine. All view-switching entry points consult `security.isAppLocked()` via the callback injected in `main.js`.
+- `src/main/security/session-protection.js`: owner-only file permissions, session integrity records (HMAC-SHA-256 with a safeStorage-protected key, SHA-256 fallback), best-effort secure delete and full app reset.
+- `src/main/preload-*.js`: capability-separated preload bridges: settings, lock, PIN setup and the WhatsApp activity bridge each expose only their own IPC surface.
 
 ## Code Style Guidelines
 

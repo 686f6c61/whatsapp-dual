@@ -26,5 +26,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // i18n operations (Q8 — lock screen translations)
   i18n: {
     getTranslations: () => ipcRenderer.invoke('i18n:getTranslations')
+  },
+
+  // Preferences needed to paint the lock screen (theme)
+  ui: {
+    getPreferences: () => ipcRenderer.invoke('ui:getPreferences'),
+    onThemeChanged: (callback) => {
+      ipcRenderer.removeAllListeners('settings:themeChanged');
+      ipcRenderer.on('settings:themeChanged', (_event, theme) => callback(theme));
+    }
   }
 });

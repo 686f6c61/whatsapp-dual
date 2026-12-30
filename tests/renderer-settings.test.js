@@ -60,6 +60,9 @@ const api = {
   window: {
     close: vi.fn(),
   },
+  ui: {
+    onThemeChanged: vi.fn(),
+  },
 };
 
 beforeAll(async () => {

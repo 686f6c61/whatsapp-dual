@@ -70,10 +70,10 @@ The `.deb` package is the recommended installation method for Ubuntu, Debian, Li
 
 ```bash
 # Download the latest release
-wget https://github.com/686f6c61/whatsapp-dual/releases/latest/download/whatsapp-dual_1.7.0_amd64.deb
+wget https://github.com/686f6c61/whatsapp-dual/releases/latest/download/whatsapp-dual_1.8.0_amd64.deb
 
 # Install the package
-sudo dpkg -i whatsapp-dual_1.7.0_amd64.deb
+sudo dpkg -i whatsapp-dual_1.8.0_amd64.deb
 
 # If you encounter dependency issues, run:
 sudo apt-get install -f
@@ -85,23 +85,30 @@ AppImage provides a distribution-agnostic format that works on most Linux system
 
 ```bash
 # Download the AppImage
-wget https://github.com/686f6c61/whatsapp-dual/releases/latest/download/WhatsAppDual-1.7.0-x86_64.AppImage
+wget https://github.com/686f6c61/whatsapp-dual/releases/latest/download/WhatsAppDual-1.8.0-x86_64.AppImage
 
 # Make it executable
-chmod +x WhatsAppDual-1.7.0-x86_64.AppImage
+chmod +x WhatsAppDual-1.8.0-x86_64.AppImage
 
 # Run the application
-./WhatsAppDual-1.7.0-x86_64.AppImage
+./WhatsAppDual-1.8.0-x86_64.AppImage
 ```
 
 ### Verifying Downloads
 
-Every release publishes a `SHA256SUMS.txt` with checksums for all artifacts. To verify a download:
+Every release publishes a `SHA256SUMS.txt` with checksums for all artifacts, a detached GPG signature `SHA256SUMS.txt.asc`, and the release public key `release-signing.asc`. To verify a download:
 
 ```bash
 wget https://github.com/686f6c61/whatsapp-dual/releases/latest/download/SHA256SUMS.txt
+wget https://github.com/686f6c61/whatsapp-dual/releases/latest/download/SHA256SUMS.txt.asc
+wget https://github.com/686f6c61/whatsapp-dual/releases/latest/download/release-signing.asc
 sha256sum -c SHA256SUMS.txt --ignore-missing
+
+gpg --import release-signing.asc
+gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
 ```
+
+The in-app `.deb` updater performs the same checks before installing: SHA512 from `latest-linux.yml`, SHA256 from `SHA256SUMS.txt`, and the GPG signature of the checksum file.
 
 ### Option 3: Build from Source
 
@@ -121,7 +128,8 @@ npm start
 # Compatibility fallback for systems where Chromium sandboxing cannot initialise
 npm run start:unsafe
 
-# Build for Linux (creates .deb, .AppImage, and .snap)
+# Build for Linux (AppImage, .deb and .snap targets are available; the
+# GitHub release workflow publishes .deb and AppImage)
 npm run build:linux
 ```
 
@@ -153,17 +161,17 @@ The settings window allows you to customize WhatsApp Dual's behavior to match yo
 
 ## Security
 
-WhatsApp Dual includes comprehensive security features to protect your WhatsApp sessions from unauthorized access. These features are especially important if you share your computer with others or work in environments where you may need to step away from your desk. The security system uses PBKDF2-SHA512 with 210,000 iterations to hash your PIN and protects the resulting record with the operating system's keychain when available.
+WhatsApp Dual includes comprehensive security features to protect your WhatsApp sessions from unauthorized access. These features are especially important if you share your computer with others or work in environments where you may need to step away from your desk. The security system uses PBKDF2-SHA512 with 210,000 iterations to hash your PIN. The resulting record is encrypted with the operating system's keychain (libsecret on Linux) **when one is available**; otherwise it is stored as base64-encoded JSON, which is not encryption and is documented as a known limitation in [SECURITY.md](SECURITY.md).
 
 ### PIN Protection
 
-The PIN protection feature requires a 4-8 digit code to access the application. Once enabled, you'll need to enter your PIN every time you start the app, when the auto-lock triggers, or when you manually lock the application. Your PIN is never stored in plain text—it's hashed using PBKDF2-SHA512 with a unique salt and stored securely using the operating system's credential storage (libsecret on Linux).
+The PIN protection feature requires a 4-8 digit code to access the application. Once enabled, you'll need to enter your PIN every time you start the app, when the auto-lock triggers, or when you manually lock the application. Your PIN is never stored in plain text: it is hashed with PBKDF2-SHA512 and a unique salt. The hash record is stored in the OS keychain (libsecret on Linux) when available, and falls back to base64-encoded JSON otherwise (see [SECURITY.md](SECURITY.md)).
 
 | Feature | Description |
 |---------|-------------|
 | PIN Length | 4-8 digits |
 | Hashing | PBKDF2-SHA512, 210,000 iterations |
-| Storage | OS keychain (libsecret) |
+| Storage | OS keychain (libsecret) when available; base64 fallback otherwise |
 | Setup | Settings → Security → Set up PIN |
 
 ### Auto-Lock
@@ -183,6 +191,10 @@ When you need to step away quickly, WhatsApp Dual provides multiple ways to lock
 - **Keyboard shortcut**: Press `Ctrl+L` to lock immediately
 - **Menu**: Settings → Lock now
 - **Settings panel**: Security → Lock button
+
+### Lock Screen Appearance and PIN Entry
+
+The lock screen follows the theme chosen in Settings (System, Light or Dark), not only the OS preference, and updates live if the theme is changed while it is displayed. A PIN can be typed on the keyboard/numpad or pasted with `Ctrl+V` / the context menu; non-digit characters are discarded.
 
 ### Failed Attempts Protection
 
@@ -268,20 +280,23 @@ whatsapp-dual/
 │   │   │   ├── pin-manager.js        # PIN hashing, verification, lockout
 │   │   │   ├── lock-controller.js    # Auto-lock timer, power events
 │   │   │   └── session-protection.js # File permissions, integrity, secure delete
+│   │   ├── sender-validation.js  # Shared IPC sender allowlist
 │   │   ├── menu.js         # Application menu
 │   │   ├── tray.js         # System tray integration
-│   │   ├── updater.js      # Auto-update functionality
+│   │   ├── updater.js      # Auto-update strategy and electron-updater flow
+│   │   ├── deb-updater.js  # Assisted .deb update flow (manifest, SHA512, pkexec)
 │   │   ├── help.js         # Help and troubleshooting dialogs
 │   │   ├── store-loader.js # electron-store constructor resolution
 │   │   ├── preload-settings.js  # Settings window preload
 │   │   ├── preload-lock.js      # Lock screen preload
+│   │   ├── preload-pin-setup.js # PIN setup window preload
 │   │   └── preload-whatsapp.js  # Activity bridge for WhatsApp views
 │   ├── renderer/           # User interface
 │   │   ├── settings.html   # Settings modal
 │   │   ├── lock.html       # Lock screen
 │   │   ├── lock-setup.html # PIN setup screen
 │   │   ├── styles/         # CSS stylesheets
-│   │   └── js/             # Renderer scripts (incl. shared i18n-helper.js)
+│   │   └── js/             # Renderer scripts (incl. i18n-helper.js and theme-helper.js)
 │   └── shared/             # Shared modules
 │       ├── constants.js    # Application constants
 │       └── i18n.js         # Internationalization
@@ -293,6 +308,10 @@ whatsapp-dual/
 ```
 
 ### Running in Development
+
+A note on PIN storage: when the OS keychain (libsecret on Linux) is not
+available, the PIN record falls back to base64-encoded JSON. This is not
+encryption; see [SECURITY.md](SECURITY.md) ("Known limitations").
 
 ```bash
 # Install dependencies
@@ -319,7 +338,7 @@ xvfb-run -a npm run test:e2e:packaged
 ### Building Packages
 
 ```bash
-# Build all Linux formats (AppImage, deb, snap)
+# Build all Linux targets configured in electron-builder.yml (AppImage, deb, snap)
 npm run build:linux
 
 # Or build a single format
@@ -327,6 +346,8 @@ npm run build:appimage
 npm run build:deb
 npm run build:snap
 ```
+
+The GitHub release workflow publishes .deb and AppImage artifacts only; the snap target is available for local builds.
 
 ## Contributing
 

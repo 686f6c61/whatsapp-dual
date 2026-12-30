@@ -5,6 +5,36 @@ All notable changes to WhatsApp Dual will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-29
+
+### Security
+
+- **Dependencies refreshed**: Electron 45.8.2, electron-updater 6.8.11, electron-builder 26.18.0, vitest/@vitest/coverage-v8 5.1.2, @playwright/test 1.66.1 and @electron/asar 3.4.1 (now declared, previously imported undeclared by the packaged E2E tool). Overrides updated to vite 8.4.6, tar 8.2.3, ws 8.23.4, semver 7.8.6 and minimatch 11.0.31. `npm audit` reports 0 vulnerabilities in runtime and development dependencies
+- **Signed release chain**: releases now publish `SHA256SUMS.txt.asc` (detached GPG signature) and the public key `assets/keys/release-signing.asc`. The release workflow fails closed if the `RELEASE_SIGNING_KEY` secret is missing
+- **Independent checksum verification for `.deb` updates**: before installing, the downloaded package is checked against `SHA256SUMS.txt` (SHA-256) and the GPG signature of that file is verified with the bundled key in an isolated, throwaway keyring. A mismatch or invalid signature aborts the update
+
+### Fixed
+
+- **Single manual-lock handler**: `security:lock` and the fire-and-forget `security:lockNow` from `ipc-handlers.js` were unified into one `security:lockNow` handler in `security.js` (settings-only, unlocked state, PIN enabled). The settings preload now invokes it
+- **Sender validation de-duplicated**: the per-role document-origin check that was copied in `ipc-handlers.js` and `security.js` now lives once in `sender-validation.js` (`validateSender`, `isExpectedDocument`, `LOCAL_PAGE_PATHS`), including the WhatsApp predicate for views
+- **Store sanitization on startup**: a hand-edited `config.json` with an invalid `defaultAccount` or `security.autoLockTimeout` is repaired in place; `defaultAccount` falls back to `personal` and the auto-lock timeout to 5 minutes, so the app never starts without a view or with an unusable timer
+- **Lock screen honours the Settings theme**: `lock.html` and `lock-setup.html` now apply the saved System/Light/Dark theme through `data-theme`, update live on `settings:themeChanged`, and the OS preference is only the fallback for "System"
+- **PIN paste**: the lock and PIN setup screens accept a pasted PIN (`Ctrl+V` or context menu), filtering non-digits and clamping to 8 digits
+- **`.deb` download flow crash**: `downloadUpdate()` no longer throws when the available update carries no `.deb` asset; it falls back to the confirmation/re-fetch flow
+- **Partial settings writes**: `settings:save` validates the whole payload before persisting anything, and `openAsHidden` is only set when `openAtLogin` is enabled
+
+### Changed
+
+- **Coverage**: test suite grown from 172 to 273 tests (26 files, line coverage 72.4 %); new coverage for `tray.js`, `updater.js` flows, `lock-controller` timers/unlock, `main.js` helpers, `.deb` signature verification, sender validation and renderer paste/theme, plus real-Electron E2E for PIN paste, lock-screen theme and manual lock (3 scenarios, also run against the packaged app)
+- **ADR/README/CONTRIBUTING alignment**: ADR 0004 validated against electron-builder 26.18.0; README documents the signing/verification commands and the lock-screen behaviour
+
+### Documentation
+
+- **ADRs tracked**: `.gitignore` ignores `docs/` except `docs/adr/`, so ADR 0001–0004 are versioned as intended
+- **CONTRIBUTING.md**: project structure and test list refreshed (deb-updater, updater-strategy, renderer flows, preload tests, e2e), build scripts documented (`build:appimage`, `build:snap`, `test:watch`), module responsibilities added
+- **README PIN storage claim**: clarified that the PIN record is encrypted with the OS keychain only when one is available, falling back to base64-encoded JSON as `SECURITY.md` already stated
+- **Git attributes**: `.gitattributes` added so source files are treated as text and no longer produce binary diffs
+
 ## [1.7.0] - 2026-10-24
 
 ### Security

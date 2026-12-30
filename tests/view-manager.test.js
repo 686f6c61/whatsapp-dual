@@ -211,3 +211,122 @@ describe('view-manager secure destruction', () => {
     expect(viewManager.getViews()).toEqual({});
   });
 });
+
+describe('view-manager account switching', () => {
+  function fakeContentWindow() {
+    return {
+      contentView: {
+        children: [],
+        addChildView: vi.fn(function addChildView(view) { this.children.push(view); }),
+        removeChildView: vi.fn(function removeChildView(view) {
+          this.children = this.children.filter((child) => child !== view);
+        }),
+        getBounds: () => ({ x: 0, y: 0, width: 1200, height: 800 }),
+      },
+      setTitle: vi.fn(),
+      getContentSize: () => [1200, 800],
+    };
+  }
+
+  it('switches the attached view, updates the title and current account', () => {
+    const mainWindow = fakeContentWindow();
+    const personal = { setBounds: vi.fn() };
+    const business = { setBounds: vi.fn() };
+    Object.assign(viewManager.getViews(), { personal, business });
+    viewManager.setLockCheckFn(() => false);
+
+    viewManager.switchAccount('business', mainWindow);
+
+    expect(mainWindow.contentView.children).toEqual([business]);
+    expect(mainWindow.setTitle).toHaveBeenCalledWith('WhatsApp Dual - Business');
+    expect(viewManager.getCurrentAccount()).toBe('business');
+    expect(business.setBounds).toHaveBeenCalledWith({ x: 0, y: 0, width: 1200, height: 800 });
+  });
+
+  it('ignores unknown account ids and missing windows', () => {
+    const mainWindow = fakeContentWindow();
+    Object.assign(viewManager.getViews(), { personal: { setBounds: vi.fn() } });
+    viewManager.setLockCheckFn(() => false);
+
+    expect(() => viewManager.switchAccount('nope', mainWindow)).not.toThrow();
+    expect(() => viewManager.switchAccount('personal', null)).not.toThrow();
+    expect(mainWindow.contentView.addChildView).not.toHaveBeenCalled();
+  });
+
+  it('reloads the active view through the manager', () => {
+    const reload = vi.fn();
+    Object.assign(viewManager.getViews(), { personal: { webContents: { reload } } });
+    viewManager.setLockCheckFn(() => false);
+    viewManager.switchAccount('personal', null);
+    viewManager.reloadActiveView();
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it('does not reload while locked', () => {
+    const reload = vi.fn();
+    Object.assign(viewManager.getViews(), { personal: { webContents: { reload } } });
+    viewManager.setLockCheckFn(() => true);
+    viewManager.reloadActiveView();
+    expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+describe('view-manager unread detection', () => {
+  it('flags unread messages from a WhatsApp title', () => {
+    const calls = [];
+    viewManager.setOnUnreadChanged((hasUnread) => calls.push(hasUnread));
+    Object.assign(viewManager.getViews(), {
+      personal: { webContents: { getTitle: () => '(3) WhatsApp' } },
+      business: { webContents: { getTitle: () => 'WhatsApp' } },
+    });
+    viewManager.checkForUnreadMessages();
+    expect(calls).toEqual([true]);
+
+    viewManager.getViews().personal.webContents.getTitle = () => 'WhatsApp';
+    viewManager.checkForUnreadMessages();
+    expect(calls).toEqual([true, false]);
+  });
+});
+
+describe('view-manager download handling', () => {
+  it('registers a will-download listener that logs completion states', () => {
+    const listeners = {};
+    const session = {
+      on: vi.fn((event, handler) => { listeners[event] = handler; }),
+    };
+    const webContents = { session };
+    const handler = viewManager.setupDownloadHandler(webContents);
+    expect(session.on).toHaveBeenCalledWith('will-download', handler);
+
+    const item = {
+      getFilename: () => 'photo.jpg',
+      on: vi.fn((event, cb) => { item[`_${event}`] = cb; }),
+      once: vi.fn((event, cb) => { item[`_${event}`] = cb; }),
+    };
+    listeners['will-download']({}, item);
+    item._updated({}, 'interrupted');
+    item._done({}, 'completed');
+    item._done({}, 'cancelled');
+    expect(item.on).toHaveBeenCalledWith('updated', expect.any(Function));
+    expect(item.once).toHaveBeenCalledWith('done', expect.any(Function));
+  });
+});
+
+describe('view-manager permission handlers', () => {
+  it('wires the session permission handlers to the allowlist', () => {
+    let checkHandler;
+    let requestHandler;
+    const session = {
+      setPermissionCheckHandler: vi.fn((fn) => { checkHandler = fn; }),
+      setPermissionRequestHandler: vi.fn((fn) => { requestHandler = fn; }),
+    };
+    viewManager.setupPermissionHandlers({ session });
+
+    expect(checkHandler({}, 'notifications', 'https://web.whatsapp.com')).toBe(true);
+    expect(checkHandler({}, 'media', 'https://web.whatsapp.com')).toBe(false);
+
+    let answer;
+    requestHandler({}, 'notifications', (v) => { answer = v; }, { requestingOrigin: 'https://web.whatsapp.com' });
+    expect(answer).toBe(true);
+  });
+});

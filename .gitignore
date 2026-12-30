@@ -94,9 +94,13 @@ test-results/
 playwright-report/
 
 # =============================================================================
-# Internal Documentation (audits, reports, plans, ADRs)
+# Internal Documentation (audits, reports, plans)
 # =============================================================================
-docs/
+# ADRs under docs/adr/ are tracked on purpose (see ADR 0001-0004).
+docs/*
+!docs/adr/
+docs/adr/*
+!docs/adr/*.md
 
 # =============================================================================
 # AI Assistant Artifacts (local tooling, never published)
@@ -109,9 +113,3 @@ docs/
 # =============================================================================
 # Electron cache for development
 .electron/
-
-# =============================================================================
-# Optional: Package Lock
-# Uncomment if your project doesn't require reproducible builds
-# =============================================================================
-# package-lock.json
