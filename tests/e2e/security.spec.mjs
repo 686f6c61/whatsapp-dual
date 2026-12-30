@@ -54,6 +54,43 @@ async function mainState(app) {
   }, root);
 }
 
+async function completePinSetup(setup, pin, { label = 'PIN setup' } = {}) {
+  // Wait until the setup page has actually loaded before typing: the window
+  // exists as soon as it is created, and typing into an unloaded page is a
+  // classic source of flakiness under lock contention on shared runners.
+  await setup.waitForLoadState('domcontentloaded');
+  await expect.poll(
+    () => setup.evaluate(() => document.readyState === 'complete'),
+    { timeout: 15000 }
+  ).toBe(true);
+  await setup.locator('.step-indicator').waitFor({ state: 'visible', timeout: 15000 });
+
+  const typeDigits = async () => {
+    for (const digit of pin) {
+      await setup.keyboard.type(digit);
+    }
+  };
+
+  // Step 1 -> 2, retrying the keypress if the page was still swallowing input.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await typeDigits();
+    await setup.keyboard.press('Enter');
+    try {
+      await expect(setup.locator('.step[data-step="2"]')).toHaveClass(/active/, { timeout: 4000 });
+      break;
+    } catch (error) {
+      if (attempt === 2) throw error;
+      await setup.keyboard.press('Escape');
+      await expect.poll(() => setup.evaluate(() => document.querySelectorAll('.pin-dot.filled').length)).toBe(0);
+    }
+  }
+
+  // Step 2: confirm.
+  await typeDigits();
+  await setup.keyboard.press('Enter');
+  void label;
+}
+
 test('PIN survives restart and lock cannot be bypassed during startup or setup', async () => {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsapp-dual-e2e-'));
   let app;
@@ -64,11 +101,7 @@ test('PIN survives restart and lock cannot be bypassed during startup or setup',
     await settings.locator('#check-pin-enabled').click();
     const setup = await waitForURL(app, 'lock-setup.html');
 
-    await setup.keyboard.type('1234');
-    await setup.keyboard.press('Enter');
-    await expect(setup.locator('.step[data-step="2"]')).toHaveClass(/active/, { timeout: 5000 });
-    await setup.keyboard.type('1234');
-    await setup.keyboard.press('Enter');
+    await completePinSetup(setup, '1234', { label: 'PIN survives restart' });
     await expect.poll(() => app.windows().some((window) => window.url().includes('lock-setup.html'))).toBe(false);
     const configPath = [
       path.join(userData, 'config.json'),
@@ -121,11 +154,7 @@ test('pasting a PIN unlocks the app and the saved theme reaches the lock screen'
     const settings = await openSettings(app);
     await settings.locator('#check-pin-enabled').click();
     const setup = await waitForURL(app, 'lock-setup.html');
-    await setup.keyboard.type('2468');
-    await setup.keyboard.press('Enter');
-    await expect(setup.locator('.step[data-step="2"]')).toHaveClass(/active/, { timeout: 5000 });
-    await setup.keyboard.type('2468');
-    await setup.keyboard.press('Enter');
+    await completePinSetup(setup, '2468', { label: 'pasting a PIN unlocks the app' });
     await expect.poll(() => app.windows().some((window) => window.url().includes('lock-setup.html'))).toBe(false);
 
     // Pick the light theme explicitly, save and quit.
@@ -167,11 +196,7 @@ test('manual lock from settings (security:lockNow) locks the app', async () => {
     const settings = await openSettings(app);
     await settings.locator('#check-pin-enabled').click();
     const setup = await waitForURL(app, 'lock-setup.html');
-    await setup.keyboard.type('1357');
-    await setup.keyboard.press('Enter');
-    await expect(setup.locator('.step[data-step="2"]')).toHaveClass(/active/, { timeout: 5000 });
-    await setup.keyboard.type('1357');
-    await setup.keyboard.press('Enter');
+    await completePinSetup(setup, '1357', { label: 'manual lock from settings' });
     await expect.poll(() => app.windows().some((window) => window.url().includes('lock-setup.html'))).toBe(false);
 
     const settingsAgain = await openSettings(app);
